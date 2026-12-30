@@ -75,6 +75,12 @@ import Darwin
             let y=app.divider.frame.midY
             verifySeam(title,at:stride(from:CGFloat(8),to:app.root.bounds.width-8,by:CGFloat(11)).map{NSPoint(x:$0,y:y)})
         }
+        if CommandLine.arguments.contains("--mode-only") {
+            await runChatModeChecks(app,check:check)
+            print("Chat mode checks",count,"failures",failures)
+            fflush(stdout)
+            exit(failures == 0 ? 0 : 1)
+        }
         if CommandLine.arguments.contains("--seam-only") {
             headerChecks("single")
             snapshot("seam")
@@ -235,6 +241,7 @@ import Darwin
         app.configure(Service.allCases,.single)
         app.togglePin();check(app.panel.level == .normal,"unpin");app.togglePin()
         app.setLayout(.single);app.select(.chatGPT)
+        await runChatModeChecks(app,check:check)
         let toggles="""
         <div role='group' aria-label='Composer mode'>
         <button type='button' aria-pressed='false' onclick="this.setAttribute('aria-pressed','true');this.nextElementSibling.setAttribute('aria-pressed','false');">Chat</button>
@@ -458,6 +465,110 @@ import Darwin
         fflush(stdout);exit(failures == 0 ? 0:1)
     }
 }
+// Event probes only run inside a marked, offline document. Reaching the target
+// uncancelled counts as allowed. The probe itself always cancels default actions.
+@MainActor private func runChatModeChecks(_ app:Mandoo, check:@escaping (Bool,String)->Void) async {
+    let pane = app.pane(.chatGPT)
+    guard app.testing, !pane.web.configuration.websiteDataStore.isPersistent else {
+        check(false,"Chat event checks require an isolated test view")
+        return
+    }
+    let marker = UUID().uuidString
+    let page = """
+    <!doctype html><html><head><meta charset="utf-8">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; form-action 'none'; base-uri 'none'; connect-src 'none'">
+    </head><body data-chat-probe="\(marker)"><main></main></body></html>
+    """
+    pane.web.loadHTMLString(page,baseURL:Service.chatGPT.home)
+    let ready = "document.readyState==='complete' && document.body?.dataset.chatProbe==='\(marker)'"
+    var loaded = false
+    for _ in 0..<60 {
+        try? await Task.sleep(nanoseconds:50_000_000)
+        if !pane.web.isLoading, (try? await pane.web.evaluateJavaScript(ready)) as? Bool == true {
+            loaded = true
+            break
+        }
+    }
+    guard loaded else { check(false,"offline Chat mode fixture loaded"); return }
+    let script = """
+    (() => {
+      if (!(\(ready))) return {};
+      const root = document.querySelector('main');
+      const results = {};
+      const controls = (attrs='',id='prompt-textarea') =>
+        '<form '+attrs+'><textarea id="'+id+'">한글</textarea><button type="submit" data-testid="send-button">Send</button></form>';
+      const probe=(el, event)=>{
+        let reached=false;
+        const receive=e=>{reached=!e.defaultPrevented; e.preventDefault()};
+        el.addEventListener(event.type, receive);
+        try {el.dispatchEvent(event)} finally {el.removeEventListener(event.type, receive)}
+        return reached;
+      };
+      const flags={bubbles:true,cancelable:true};
+      const enter=(form,options={})=>probe(form.querySelector('textarea'),
+        new KeyboardEvent('keydown',{...flags,key:'Enter',code:'Enter',...options}));
+      function test(label,form,allow) {
+        results[label+' Enter']=enter(form)===allow;
+        results[label+' send click']=probe(form.querySelector('button'),new MouseEvent('click',flags))===allow;
+        results[label+' submit']=probe(form,new Event('submit',flags))===allow;
+      }
+      const thread='data-thread-find-composer="true"';
+      root.innerHTML=controls(thread);
+      test('ordinary Chat with thread finder',root.firstElementChild,true);
+      root.innerHTML=controls(thread+' data-work-composer="false" data-codex-composer="false"');
+      test('ordinary Chat with inactive flags',root.firstElementChild,true);
+      root.innerHTML='<form '+thread+'><div id="prompt-textarea" contenteditable="true"><p>입력 테스트</p></div><button type="submit" data-testid="send-button"><span>Send</span></button></form>';
+      const rich=root.firstElementChild;
+      results['rich editor Enter']=probe(rich.querySelector('p'),new KeyboardEvent('keydown',{...flags,key:'Enter'}));
+      results['rich editor send icon']=probe(rich.querySelector('span'),new MouseEvent('click',flags));
+      results['rich editor submit']=probe(rich,new Event('submit',flags));
+      results['rich editor draft unchanged']=rich.querySelector('p').textContent==='입력 테스트';
+      rich.setAttribute('data-composer-mode','work');
+      results['rich Work editor Enter blocked']=!probe(rich.querySelector('p'),new KeyboardEvent('keydown',{...flags,key:'Enter'}));
+      results['rich Work editor send icon blocked']=!probe(rich.querySelector('span'),new MouseEvent('click',flags));
+      root.innerHTML='<form '+thread+'><textarea></textarea></form>'+controls();
+      test('ordinary Chat beside thread finder',root.lastElementChild,true);
+      root.innerHTML=controls('data-work-composer','other-editor')+controls(thread);
+      test('ordinary Chat beside Work',root.lastElementChild,true);
+      test('adjacent Work form',root.firstElementChild,false);
+      for (const attr of ['data-mode="work"','data-mode="codex"','data-work-composer','data-codex-composer']) {
+        root.innerHTML=controls(attr+' '+thread);
+        test(attr,root.firstElementChild,false);
+      }
+      const blocked=root.firstElementChild;
+      results['Korean IME confirm is not a send']=enter(blocked,{isComposing:true});
+      results['Shift Enter inserts a newline']=enter(blocked,{shiftKey:true});
+      root.innerHTML=controls('data-chatgpt-composer');
+      for (const path of ['/codex','/work','/?mode=work']) {
+        history.replaceState({},'',path);
+        test('blocked route '+path,root.firstElementChild,false);
+      }
+      history.replaceState({},'','/');
+      root.innerHTML='<div role="group" aria-label="Composer mode"><button aria-pressed="false">Chat</button><button aria-pressed="true">Work</button></div>'+controls(thread);
+      const [chat,work]=root.querySelectorAll('[aria-pressed]');
+      test('explicit Work picker',root.lastElementChild,false);
+      chat.addEventListener('click',()=>{
+        chat.setAttribute('aria-pressed','true');
+        work.setAttribute('aria-pressed','false');
+      });
+      chat.click();
+      test('return to Chat picker',root.lastElementChild,true);
+      results['Work switch rejected']=!probe(work,new MouseEvent('click',flags));
+      return results;
+    })()
+    """
+    do {
+        guard let results = try await pane.web.evaluateJavaScript(script) as? [String:Bool],
+              results.count == 51 else {
+            check(false,"complete set of local Chat event probes")
+            return
+        }
+        for label in results.keys.sorted() { check(results[label] == true, "Chat events "+label) }
+    } catch {
+        check(false,"evaluate local Chat event probes")
+    }
+}
+
 // Offline fixtures only. The WKWebView scripts come from the application bundle.
 @MainActor func runSendChecks(_ app:Mandoo, check:@escaping (Bool,String)->Void) async {
     guard app.testing else { check(false,"refuse send checks outside test mode"); return }

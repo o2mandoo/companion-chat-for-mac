@@ -186,11 +186,11 @@ final class WebPane:PaintView, WKNavigationDelegate, WKUIDelegate, NSWindowDeleg
     }
     func put(_ text:String, done:@escaping(String)->Void){
         guard service.canDraft else{done("manual");return}
-        guard service.owns(web.url?.host), mode != "blocked", authPanel==nil,!web.isLoading else{done("busy");return}
+        guard service.owns(web.url?.host), authPanel==nil,!web.isLoading else{done("busy");return}
         used=true
         web.callAsyncJavaScript("""
         if (location.hostname === "chatgpt.com" && (location.pathname.split("/")[1] === "codex") !== codexTab) return 'blocked';
-        if (typeof window.mandooModeCheck === 'function' && !['chat','guest','standard'].includes(window.mandooModeCheck())) return 'blocked';
+        if (location.hostname === 'chatgpt.com' && !codexTab && !['chat','guest','standard'].includes(window.mandooModeCheck?.())) return 'blocked';
         return window.mandooDraft?.fill(text) ?? 'missing';
         """,arguments:["text":text,"codexTab":service == .codex],in:nil,in:Self.client) {result in
             guard case .success(let v)=result,let value=v as? String else{done("failed");return}
@@ -200,10 +200,13 @@ final class WebPane:PaintView, WKNavigationDelegate, WKUIDelegate, NSWindowDeleg
     /// Only the native panel's explicit Send command calls this. Never retry a click.
     func send(_ text:String,done:@escaping(String)->Void){
         guard service.canSend else {done("manual");return}
-        guard web.url?.scheme=="https",service.owns(web.url?.host),mode != "blocked",
+        // The display badge follows a debounced observer. Re-check the actual
+        // page in the isolated world before dispatch, even immediately after a mode switch.
+        guard web.url?.scheme=="https",service.owns(web.url?.host),
               authPanel==nil,!web.isLoading,window != nil else {done("busy");return}
         used=true
         web.callAsyncJavaScript("""
+        if (destination === 'chatgpt.com' && !['chat','standard'].includes(window.mandooModeCheck?.())) return 'blocked';
         if (typeof window.mandooDraft?.send !== 'function') return 'missing';
         return await window.mandooDraft.send(question, destination);
         """,arguments:["question":text,"destination":service.targetName],in:nil,in:Self.client) { result in

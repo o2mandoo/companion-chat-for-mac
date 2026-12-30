@@ -7,7 +7,9 @@ final class WorkspaceView: PaintView {
     private var region:NSTrackingArea?
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        guard region == nil else{return} // inVisibleRect follows all subsequent resizes.
+        // The transparent test panel receives scripted window events. Physical
+        // pointer traffic must not interleave with its hover and exit sequence.
+        guard let window, !window.ignoresMouseEvents, region == nil else{return} // inVisibleRect follows all subsequent resizes.
         let area = NSTrackingArea(rect: .zero,
             options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
             owner: self, userInfo: nil)
@@ -30,7 +32,7 @@ extension Mandoo: NSPopoverDelegate {
     var bottomInset:CGFloat {barPinned ? 43:0}
 
     func attachEdgeTracking() {
-        panel.acceptsMouseMovedEvents=true
+        panel.acceptsMouseMovedEvents = !testing
         shortcutList.delegate=self
         bottom.isHidden = !barShown
         bottom.wantsLayer=true

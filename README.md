@@ -2,7 +2,7 @@
 
 [한국어](README.ko.md) | English
 
-Press **⌃⌥⌘Space** to show a floating chat window. Press it again to hide the window and return to your previous app. Mandoo Chat 1.6.1 uses Swift, AppKit and WebKit on Apple silicon Macs running macOS 14 or later. The interface is in Korean.
+Press **⌃⌥⌘Space** to show a floating chat window. Press it again to hide the window and return to your previous app. Mandoo Chat 1.6.2 uses Swift, AppKit and WebKit on Apple silicon Macs running macOS 14 or later. The interface is in Korean.
 
 ## Get started
 

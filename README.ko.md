@@ -2,7 +2,7 @@
 
 [English](README.md) | 한국어
 
-**⌃⌥⌘Space**를 누르면 다른 앱 위에 채팅 창이 열립니다. 다시 누르면 창이 숨겨지고 이전 앱으로 돌아갑니다. Mandoo Chat 1.6.1은 macOS 14 이상을 사용하는 Apple Silicon Mac에서 실행됩니다. Swift, AppKit, WebKit으로 만들었으며 화면은 한국어로 표시됩니다.
+**⌃⌥⌘Space**를 누르면 다른 앱 위에 채팅 창이 열립니다. 다시 누르면 창이 숨겨지고 이전 앱으로 돌아갑니다. Mandoo Chat 1.6.2은 macOS 14 이상을 사용하는 Apple Silicon Mac에서 실행됩니다. Swift, AppKit, WebKit으로 만들었으며 화면은 한국어로 표시됩니다.
 
 ## 처음 사용하기
 

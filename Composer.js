@@ -105,7 +105,7 @@
   const textarea = el => el instanceof HTMLTextAreaElement;
   const occupied = el => textarea(el) ? el.value.length > 0 :
     el.textContent.length > 0 || !!el.querySelector('img,video,audio,[contenteditable="false"],[data-mention]');
-  const codexScope = '[data-codex-composer], [data-testid="codex-composer"], [data-testid="codex-task-input"]';
+  const codexScope = '[data-codex-composer]:not([data-codex-composer="false" i],[data-codex-composer="0"]), [data-testid="codex-composer"], [data-testid="codex-task-input"]';
   function codexTask(el) {
     if (el.closest('[data-chatgpt-composer], [data-mobile-composer-prompt]')) return false;
     if (el.closest(codexScope)) return true;
@@ -116,6 +116,7 @@
   function inspect() {
     const service = provider();
     if (!supported(service)) return {state:'unsupported'};
+    if (service === 'chatgpt.com' && window.mandooModeCheck?.() === 'blocked') return {state:'blocked'};
     if ([...document.querySelectorAll(blocked + ',' + pending)].some(visible)) return {state:'busy'};
     if (draftHosts.has(service) && [...document.querySelectorAll(auth)].some(visible)) return {state:'busy'};
     const inputs = [...document.querySelectorAll(selectors[service])].filter(el => {
@@ -168,7 +169,7 @@
     '[aria-label^="Remove attachment" i]', '[aria-label^="Remove file" i]', '[aria-label^="Remove image" i]',
     '[aria-label*="첨부파일 삭제"]', '[aria-label*="첨부 파일 삭제"]', '[aria-label*="이미지 삭제"]',
     '[data-mention]', '[contenteditable="false"][role="link"]', '[role="progressbar"]',
-    'img[src^="blob:"]', 'video', 'audio', '[data-work-composer]', codexScope
+    'img[src^="blob:"]', 'video', 'audio', '[data-work-composer]:not([data-work-composer="false" i],[data-work-composer="0"])', codexScope
   ].join(',');
   const auth = [
     'form[data-logged-out]:not([data-logged-out="false"])', 'form[data-auth-provider]',

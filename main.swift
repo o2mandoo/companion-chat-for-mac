@@ -5,6 +5,7 @@ final class Mandoo:NSObject,NSApplicationDelegate,NSWindowDelegate {
     let panel=MandooWindow(contentRect:NSRect(x:0,y:0,width:576,height:716),styleMask:[.titled,.fullSizeContentView,.resizable,.closable],backing:.buffered,defer:false)
     let root=WorkspaceView()
     var barPinned=false
+    var dragBackground=true
     var barRevealed=false
     var barMenuOpen=false
     var barDismiss:DispatchWorkItem?
@@ -112,6 +113,7 @@ final class Mandoo:NSObject,NSApplicationDelegate,NSWindowDelegate {
             tabOrder.save(defaults)
             selected=tabOrder.all.first{$0.rawValue==defaults.integer(forKey:"lastService")} ?? .chatGPT
             if !enabled.contains(selected) {selected=enabled[0]}
+            dragBackground = !defaults.bool(forKey:"disableBackgroundDrag")
             barPinned=defaults.bool(forKey:"alwaysShowActions")
             pinned=defaults.bool(forKey:"pinned")
             labeledTabs=defaults.bool(forKey:"labeledTabs")
@@ -416,6 +418,7 @@ final class Mandoo:NSObject,NSApplicationDelegate,NSWindowDelegate {
         if let p=panes[s] {return p}
         let p=WebPane(s,store:profiles.store(for:s))
         panes[s]=p
+        p.backgroundDrag.isEnabled=dragBackground
         p.onChange={[weak self] in self?.updateNotice()}
         p.notify={[weak self] note in self?.flash(note)}
         if !testing {p.home()}
@@ -729,7 +732,7 @@ final class Mandoo:NSObject,NSApplicationDelegate,NSWindowDelegate {
     enum Action:Int {
         case show,create,compare,solo,choose,compose,pin,collapse
         case reload,back,forward,zoomIn,zoomOut,zoomDefault,power,release,reset,reconnect,quit
-        case first,second,third,fourth,fifth,sixth,seventh,eighth,ninth,help,unhide,labels,headerOpacity,barPin
+        case first,second,third,fourth,fifth,sixth,seventh,eighth,ninth,help,unhide,labels,headerOpacity,barPin,backgroundDrag
     }
     @objc func runItem(_ sender:NSMenuItem){
         guard let act=Action(rawValue:sender.tag) else{return}
@@ -746,6 +749,10 @@ final class Mandoo:NSObject,NSApplicationDelegate,NSWindowDelegate {
         case .labels:toggleLabels()
         case .headerOpacity:toggleHeaderOpacity()
         case .barPin:toggleBarPin()
+        case .backgroundDrag:
+            dragBackground.toggle()
+            for pane in panes.values {pane.backgroundDrag.isEnabled=dragBackground}
+            if !testing {defaults.set(!dragBackground,forKey:"disableBackgroundDrag")}
         case .first,.second,.third,.fourth,.fifth,.sixth,.seventh,.eighth,.ninth:
             let index=a.rawValue-Action.first.rawValue
             if enabled.indices.contains(index){select(enabled[index])}
@@ -846,6 +853,7 @@ final class Mandoo:NSObject,NSApplicationDelegate,NSWindowDelegate {
         add(m,"탭 이름과 단축키 항상 표시",.labels,checked:labeledTabs)
         add(m,"상단 바 반투명 효과",.headerOpacity,checked:translucentHeader)
         add(m,"하단 도구 막대 항상 표시",.barPin,checked:barPinned)
+        add(m,"채팅 여백 드래그로 창 이동",.backgroundDrag,checked:dragBackground)
         if !hiddenHistory.isEmpty {add(m,"방금 숨긴 탭 복원",.unhide,"t",shift:true)}
         add(m,"선택한 서비스 나란히 보기",.compare,"d",shift:true,checked:layout == .comparison)
         add(m,"한 서비스만 보기",.solo,checked:layout == .single)

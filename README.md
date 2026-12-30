@@ -2,13 +2,15 @@
 
 [한국어](README.ko.md) | English
 
-Press **⌃⌥⌘Space** to show a floating chat window. Press it again to hide the window and return to your previous app. Mandoo Chat 1.6 uses Swift, AppKit and WebKit on Apple silicon Macs running macOS 14 or later. The interface is in Korean.
+Press **⌃⌥⌘Space** to show a floating chat window. Press it again to hide the window and return to your previous app. Mandoo Chat 1.6.1 uses Swift, AppKit and WebKit on Apple silicon Macs running macOS 14 or later. The interface is in Korean.
 
 ## Get started
 
 1. Open a tab and sign in on the provider’s website. You can use your existing account and subscription. Mandoo needs no API keys and does not import browser profiles.
 2. Click **+** or press **⇧⌘S** to manage tabs. The initial six are ChatGPT, Grok, Gemini, Claude, Codex Cloud and GenA. Enable Perplexity or Kimi here. Select up to **nine** tabs and save with **탭으로 보기** for one at a time or **나란히 보기** for two or more side by side.
-3. Drag tabs to reorder them. Right-click a tab to hide it. Mandoo remembers the order and visibility. Move the window by dragging the center handle or holding **⌥** while dragging inside the window.
+3. Drag tabs to reorder them. Right-click a tab to hide it. Mandoo remembers the order and visibility.
+
+**To move the window**, hold the left mouse button on a blank part of the chat background and drag at least 5 points. This gesture skips sign-in pages, text, interactive elements and areas it cannot identify as blank. It is on by default. Toggle it under **… → 채팅 여백 드래그로 창 이동**. You can always drag the top center handle or hold **⌥** while dragging inside the window.
 
 The **bottom toolbar** appears when the pointer enters the bottom 10 points of the window and hides when you move away. To keep it visible, open **…** or right-click the menu bar icon and enable **하단 도구 막대 항상 표시**. This setting is separate from keeping the window above other apps.
 
@@ -34,7 +36,9 @@ ChatGPT opens the regular chat website. Mandoo prefers Chat when it recognizes a
 
 In **⇧⌘S → 웹사이트 추가**, enter a public HTTPS start address and an optional name of up to 18 characters. Click **추가**, then save with either view button. If nine tabs are visible, uncheck another tab to show the new one. Use a stable start page without credentials, sign-in links, query strings or fragments. Only the default HTTPS port is supported. The address check runs locally without a DNS lookup.
 
-Each custom site has its own persistent WebKit profile in every login mode. Mandoo excludes these sites from the shared editor and its input scripts. The trash button removes the entry after you save and confirm. **Removal closes the page and can lose drafts. It leaves the account and stored website data intact.** Adding the address again creates a fresh profile.
+Each custom site has its own persistent WebKit profile in every login mode. Mandoo excludes these sites from the shared editor and its input scripts. When background dragging is enabled, the web view checks whether the spot you click is blank, including on custom sites. This check returns only true or false to the app and collects no screen content.
+
+The trash button removes the entry after you save and confirm. **Removal closes the page and can lose drafts. It leaves the account and stored website data intact.** Adding the address again creates a fresh profile.
 
 ## Sessions and network activity
 

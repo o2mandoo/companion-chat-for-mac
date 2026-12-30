@@ -52,7 +52,10 @@ final class MandooWindow: NSPanel {
             performDrag(with:event)
             return
         }
-        if event.type == .mouseMoved || event.type == .keyDown || event.type == .leftMouseDown || event.type == .rightMouseDown {input?(event)}
+        // ChatWebView reports clicks after the drag recognizer has declined.
+        // Moving the window from a different comparison pane must not select it.
+        let webPress = event.type == .leftMouseDown && contentView?.hitTest(event.locationInWindow) is ChatWebView
+        if !webPress && [.mouseMoved,.keyDown,.leftMouseDown,.rightMouseDown].contains(event.type) {input?(event)}
         super.sendEvent(event)
     }
     override func performKeyEquivalent(with event:NSEvent) -> Bool {

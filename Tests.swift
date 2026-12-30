@@ -100,6 +100,11 @@ import Darwin
         check(Service.gemini.startURL(from:URL(string:"https://gemini.google.com/u/2/app/test")!).path == "/u/2/app","preserve Gemini account selector")
         check(openAI.destination(URL(string:"https://auth.openai.com/")!) == .authentication,"OpenAI auth")
         let chat=app.pane(.chatGPT)
+        await checkBackgroundDrag(app,check)
+        if CommandLine.arguments.contains("--drag-only") {
+            print("Checks:",count,"failures:",failures)
+            fflush(stdout);exit(failures == 0 ? 0:1)
+        }
         let editor="<form data-chatgpt-composer data-thread-find-composer='true'><textarea id='prompt-textarea'></textarea><button type='submit'>Send</button></form>"
         await fixture(.chatGPT,editor)
         print("layout",app.panel.frame,app.root.frame,app.head.frame,app.head.bounds,app.webArea.frame,chat.frame,chat.web.frame)
@@ -135,7 +140,7 @@ import Darwin
         @MainActor func moveEvent(_ f:NSEvent.ModifierFlags)->NSEvent{
             NSEvent.mouseEvent(with:.leftMouseDown,location:NSPoint(x:160,y:120),modifierFlags:f,timestamp:0,windowNumber:app.panel.windowNumber,context:nil,eventNumber:2,clickCount:1,pressure:1)!
         }
-        check(app.panel.isMoveGesture(moveEvent(.option)) && !app.panel.isMoveGesture(moveEvent([])) && !app.panel.isMoveGesture(moveEvent([.command,.option])),"only Option drag moves from page")
+        check(app.panel.isMoveGesture(moveEvent(.option)) && !app.panel.isMoveGesture(moveEvent([])) && !app.panel.isMoveGesture(moveEvent([.command,.option])),"Option drag moves without background testing")
         app.configure([.chatGPT,.grok,.gemini,.claude,.gena],.single)
         app.fit(NSRect(x:100,y:100,width:498,height:675),on:app.safeArea)
         app.tabs[1].hoverHint?(true)
@@ -432,6 +437,18 @@ import Darwin
                 print("Public, no account",s.name,p.web.url?.host ?? "-",p.mode,screen.replacingOccurrences(of:"\u{b7}",with:","))
                 let markers = await inspect(p,"JSON.stringify(Array.from(document.querySelectorAll('textarea,[contenteditable=true]')).map(e=>[e.tagName,e.getAttribute('role'),e.getAttribute('aria-label'),e.getAttribute('placeholder'),e.id,e.className?.slice(0,75),e.getBoundingClientRect().width,e.getAttribute('data-lexical-editor'),e.closest('main')!==null,e.closest('form')!==null,e.closest('[data-testid]')?.getAttribute('data-testid')]))")
                 let status:String=await withCheckedContinuation {c in p.state{c.resume(returning:$0)}}
+                // Sample only hit-test booleans in public, signed-out test panes.
+                if !p.web.isLoading {
+                    var blank=0
+                    for x:CGFloat in [0.07,0.25,0.73,0.93] {
+                        for y:CGFloat in [0.22,0.33,0.56,0.69] {
+                            let point=NSPoint(x:x*p.web.bounds.width,y:y*p.web.bounds.height)
+                            let ok:Bool=await withCheckedContinuation {c in p.testBackground(at:point){c.resume(returning:$0)}}
+                            if ok {blank+=1}
+                        }
+                    }
+                    print("Public margins",s.name,blank,"of 16")
+                }
                 print("Public composer",s.name,markers.replacingOccurrences(of:"\u{b7}",with:","),status)
                 check(!p.loadFailure && p.web.url?.scheme=="https" && p.web.url.map{s.destination($0) == .service || s.destination($0) == .authentication}==true,"\(s.name) public navigation")
             }
@@ -720,4 +737,119 @@ import Darwin
     check(!pane.authBar.isHidden && pane.authLabel.stringValue.contains("102"),"login block visible to user")
     pane.clearLoginProblem()
     check(pane.authBar.isHidden,"dismiss login issue")
+}
+
+/// Local fixture and in-process NSEvents only. No real mouse input or chats.
+@MainActor func checkBackgroundDrag(_ app:Mandoo, _ check:(Bool,String)->Void) async {
+    let pane=app.pane(.chatGPT)
+    let web=pane.web
+    let gesture=pane.backgroundDrag
+    guard app.testing && !web.configuration.websiteDataStore.isPersistent else{return}
+    let page="""
+    <!doctype html><meta charset="utf-8">
+    <style>
+    html,body,main{margin:0;height:100%}article{padding:30px}
+    p{margin:0;font:20px/32px system-ui}
+    button, a, [contenteditable], [role=button], textarea, pre, [draggable] {
+      display:block; box-sizing:border-box; margin:0; width:200px; height:40px
+    }
+    </style>
+    <main><article>
+      <p>Test text, 드래그 선택</p>
+      <button id="press">Click</button>
+      <a href="/link">Link</a>
+      <div contenteditable="true">Edit</div>
+      <div role="button"><span>Action</span></div>
+      <textarea>Draft</textarea>
+      <pre>source code</pre>
+      <div draggable="true">File</div>
+    </article></main>
+    <script>window.hits=0; document.querySelector('button').onclick=()=>window.hits++;</script>
+    """
+    let oldZoom=web.pageZoom
+    web.pageZoom=1
+    web.loadHTMLString(page,baseURL:pane.service.home)
+    @MainActor func wait(_ ms:Int) async {try? await Task.sleep(nanoseconds:UInt64(ms)*1_000_000)}
+    await wait(160)
+    for _ in 0..<40 where web.isLoading {await wait(50)}
+    @MainActor func point(_ x:CGFloat,_ y:CGFloat)->NSPoint {
+        NSPoint(x:x,y:web.isFlipped ? y:web.bounds.height-y)
+    }
+    @MainActor func test(_ x:CGFloat, _ y:CGFloat) async -> Bool {
+        await withCheckedContinuation {c in pane.testBackground(at:point(x,y)){c.resume(returning:$0)}}
+    }
+    check(web.gestureRecognizers.contains(gesture) && gesture.isEnabled && gesture.delaysPrimaryMouseButtonEvents,"drag recognizer attached and enabled")
+    check(await test(310,46),"drag empty margin on the text line")
+    check(await test(300,395),"drag blank chat background")
+    for (i,name) in ["text","button","link","rich editor","nested control","textarea","code","draggable item"].enumerated() {
+        let y:CGFloat=i==0 ? 46 : CGFloat(i*40+42)
+        check(!(await test(55,y)),"drag excludes "+name)
+    }
+    check(!pane.allowsBackgroundDrag(at:URL(string:"https://accounts.google.com/")!) && !pane.allowsBackgroundDrag(at:URL(string:"https://chatgpt.com/auth/login")!),"drag excludes authentication")
+    web.pageZoom=1.25
+    await wait(150)
+    check(!(await test(68,102)),"drag protects zoomed button")
+    check(await test(375,410),"drag zoomed background")
+    web.pageZoom=1
+    await wait(150)
+    var moves=[NSEvent]()
+    gesture.observedMove={moves.append($0)}
+    defer {gesture.observedMove=nil;web.pageZoom=oldZoom}
+    @MainActor func mouse(_ type:NSEvent.EventType,_ x:CGFloat,_ y:CGFloat,flags:NSEvent.ModifierFlags=[])->NSEvent {
+        NSEvent.mouseEvent(with:type,location:web.convert(point(x,y),to:nil),modifierFlags:flags,
+            timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:app.panel.windowNumber,
+            context:nil,eventNumber:1,clickCount:1,pressure:1)!
+    }
+    @MainActor func attempt(_ x:CGFloat,_ y:CGFloat,_ distance:CGFloat, flags:NSEvent.ModifierFlags=[]) async -> Bool {
+        let down=mouse(.leftMouseDown,x,y,flags:flags)
+        app.panel.sendEvent(down)
+        await wait(40)
+        if distance>0 {app.panel.sendEvent(mouse(.leftMouseDragged,x+distance,y,flags:flags))}
+        app.panel.sendEvent(mouse(.leftMouseUp,x+distance,y,flags:flags))
+        await wait(60)
+        return moves.last === down
+    }
+    check(await attempt(300,395,20),"drag AppKit passes original press to window server")
+    check(!(await attempt(300,395,3)),"drag small motion stays a click")
+    check(!(await attempt(300,395,20,flags:.shift)),"drag modifier preserves native selection")
+    check(!(await attempt(55,46,80)),"drag text selection stays in web view")
+    let selected=(try? await web.evaluateJavaScript("!getSelection().isCollapsed")) as? Bool
+    check(selected==true,"drag web view actually selects the fixture text")
+    _=await attempt(55,82,0)
+    let hits=(try? await web.evaluateJavaScript("window.hits")) as? Int
+    check(hits==1,"drag ordinary button click still reaches web page once")
+    check(moves.count==1,"drag no spurious window moves")
+    app.perform(.backgroundDrag)
+    check(!gesture.isEnabled && !app.dragBackground,"drag can be disabled")
+    _=await attempt(300,395,20)
+    check(moves.count==1,"drag disabled leaves the page alone")
+    app.perform(.backgroundDrag)
+    check(await attempt(300,395,30),"drag can be re-enabled")
+    _=try? await web.evaluateJavaScript("""
+    document.body.insertAdjacentHTML('beforeend','<div aria-modal="true" hidden></div>')
+    """)
+    check(await test(300,395),"drag ignores hidden overlays")
+    _=try? await web.evaluateJavaScript("""
+    const dialog = document.createElement('dialog')
+    dialog.style.cssText='padding:0;margin:0;max-width:none;max-height:none;position:fixed;inset:0;width:100vw;height:100vh;border:0'
+    dialog.setAttribute('aria-modal','true')
+    dialog.innerHTML='<div style="width:120px;height:120px">Popup</div>'
+    document.body.appendChild(dialog)
+    dialog.showModal()
+    """)
+    check(await test(300,395),"drag allows full-window backdrop")
+    check(!(await test(65,65)),"drag skips dialog contents")
+    _=try? await web.evaluateJavaScript("""
+    document.querySelector('dialog').remove()
+    document.body.insertAdjacentHTML('afterbegin','<input type="password">')
+    """)
+    check(!(await test(300,395)),"drag skips visible login fields")
+    _=try? await web.evaluateJavaScript("document.querySelector('input').remove()")
+    app.configure([.chatGPT,.grok],.comparison)
+    app.select(.grok)
+    check(await attempt(300,395,25),"drag works in side-by-side view")
+    check(app.selected == .grok,"drag preserves active pane")
+    _=await attempt(300,395,0)
+    check(app.selected == .chatGPT,"drag ordinary click focuses clicked pane")
+    app.configure(Service.allCases,.single,order:Service.allCases)
 }

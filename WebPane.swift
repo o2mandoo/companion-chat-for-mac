@@ -13,9 +13,26 @@ final class ModeSink:NSObject, WKScriptMessageHandler {
     }
 }
 
+/// Let a floating pane start a drag even when another app is active.
+/// Keep standard WebKit behavior in login windows and when drag is off.
+final class ChatWebView: WKWebView {
+    override func mouseDown(with event:NSEvent) {
+        (window as? MandooWindow)?.input?(event)
+        super.mouseDown(with:event)
+    }
+    override func acceptsFirstMouse(for event:NSEvent?) -> Bool {
+        if let event, event.type == .leftMouseDown, event.clickCount == 1,
+           event.modifierFlags.intersection([.command,.shift,.option,.control]).isEmpty,
+           let pane = superview as? WebPane, pane.backgroundDrag.isEnabled,
+           let url, pane.allowsBackgroundDrag(at:url) {return true}
+        return super.acceptsFirstMouse(for:event)
+    }
+}
+
 final class WebPane:PaintView, WKNavigationDelegate, WKUIDelegate, NSWindowDelegate {
     let service:Service
     let web:WKWebView
+    lazy var backgroundDrag=BackgroundDrag(self)
     let sink=ModeSink()
     let activeLine=PaintView()
     let logo=BrandIcon()
@@ -80,9 +97,10 @@ final class WebPane:PaintView, WKNavigationDelegate, WKUIDelegate, NSWindowDeleg
         if service.canDraft {
             content.addUserScript(WKUserScript(source:Resources.composer,injectionTime:.atDocumentEnd,forMainFrameOnly:true,in:Self.client))
         }
-        web=WKWebView(frame:NSRect(x:0,y:0,width:530,height:610),configuration:cfg)
+        web=ChatWebView(frame:NSRect(x:0,y:0,width:530,height:610),configuration:cfg)
         super.init(.windowBackgroundColor)
         sink.pane=self
+        web.addGestureRecognizer(backgroundDrag)
         web.navigationDelegate=self;web.uiDelegate=self
         web.allowsBackForwardNavigationGestures=true
         web.underPageBackgroundColor = .windowBackgroundColor

@@ -43,11 +43,11 @@ final class WebPane:PaintView, WKNavigationDelegate, WKUIDelegate, NSWindowDeleg
     var notify:((String)->Void)?
     var observing:NSKeyValueObservation?
     var locationObservation:NSKeyValueObservation?
-    var zoomKey:String {"zoom.\(service.name)"}
+    var zoomKey:String {"zoom."+(service.isCustom ? service.storeID.uuidString : service.name)}
     static let client = WKContentWorld.defaultClient
     var subtitle:String {
         guard !loadFailure else{return "페이지를 열 수 없음"}
-        if let host=web.url?.host, host != service.domain {return host}
+        if let host=web.url?.host, host != service.domain || service.isCustom {return host}
         if web.isLoading {return "불러오는 중"}
         if service == .chatGPT {
             switch mode {
@@ -77,7 +77,9 @@ final class WebPane:PaintView, WKNavigationDelegate, WKUIDelegate, NSWindowDeleg
             content.add(sink,contentWorld:Self.client,name:"mandooMode")
             content.addUserScript(WKUserScript(source:Resources.mode,injectionTime:.atDocumentStart,forMainFrameOnly:true,in:Self.client))
         }
-        content.addUserScript(WKUserScript(source:Resources.composer,injectionTime:.atDocumentEnd,forMainFrameOnly:true,in:Self.client))
+        if service.canDraft {
+            content.addUserScript(WKUserScript(source:Resources.composer,injectionTime:.atDocumentEnd,forMainFrameOnly:true,in:Self.client))
+        }
         web=WKWebView(frame:NSRect(x:0,y:0,width:530,height:610),configuration:cfg)
         super.init(.windowBackgroundColor)
         sink.pane=self
@@ -109,7 +111,8 @@ final class WebPane:PaintView, WKNavigationDelegate, WKUIDelegate, NSWindowDeleg
     var comparison=false {didSet{needsLayout=true}}
     override func layout(){
         super.layout()
-        let w=bounds.width,h=bounds.height,head:CGFloat=comparison ? 34:0
+        let showOrigin=comparison || service.isCustom
+        let w=bounds.width,h=bounds.height,head:CGFloat=showOrigin ? 34:0
         let banner:CGFloat=authBar.isHidden ? 0:42
         web.frame=NSRect(x:0,y:0,width:w,height:max(1,h-head-banner))
         authBar.frame=NSRect(x:0,y:h-head-42,width:w,height:42)
@@ -118,11 +121,12 @@ final class WebPane:PaintView, WKNavigationDelegate, WKUIDelegate, NSWindowDeleg
         dismissLogin.frame=NSRect(x:w-36,y:6,width:28,height:29)
         activeLine.isHidden = !comparison || !active
         activeLine.frame=NSRect(x:0,y:h-2,width:w,height:2)
-        logo.isHidden = !comparison;logo.frame=NSRect(x:10,y:h-28,width:20,height:20)
+        logo.isHidden = !showOrigin;logo.frame=NSRect(x:10,y:h-28,width:20,height:20)
         caption.frame=NSRect(x:35,y:h-26,width:70,height:16)
         stateLabel.frame=NSRect(x:110,y:h-26,width:max(1,w-122),height:16)
         stateLabel.alignment = .right
-        caption.isHidden = !comparison;stateLabel.isHidden = !comparison
+        caption.isHidden = !showOrigin;stateLabel.isHidden = !showOrigin
+        stateLabel.lineBreakMode = .byTruncatingMiddle
         empty.frame=web.frame
         guard w>65,h>35 else{return}
         message.frame=NSRect(x:25,y:h/2-9,width:max(10,w-50),height:64)
@@ -150,18 +154,21 @@ final class WebPane:PaintView, WKNavigationDelegate, WKUIDelegate, NSWindowDeleg
         if loadFailure || web.url==nil {home()} else {web.reload()}
     }
     func focusInput(){
-        guard window?.isKeyWindow==true, !web.isLoading, mode != "blocked", web.url?.host==service.domain else{return}
+        guard window?.isKeyWindow==true, !web.isLoading, mode != "blocked", service.owns(web.url?.host) else{return}
+        guard service.canDraft else{return}
         web.evaluateJavaScript("window.mandooDraft?.focus() ?? false",in:nil,in:Self.client,completionHandler:nil)
     }
     func state(_ done:@escaping(String)->Void) {
-        guard web.url?.host==service.domain,!web.isLoading,authPanel==nil else{done("busy");return}
+        guard service.owns(web.url?.host),!web.isLoading,authPanel==nil else{done("busy");return}
+        guard service.canDraft else{done("unsupported");return}
         web.evaluateJavaScript("window.mandooDraft?.status() ?? 'missing'",in:nil,in:Self.client) { result in
             guard case .success(let v)=result,let value=v as? String else {done("missing");return}
             done(value)
         }
     }
     func put(_ text:String, done:@escaping(String)->Void){
-        guard web.url?.host==service.domain, mode != "blocked", authPanel==nil,!web.isLoading else{done("busy");return}
+        guard service.canDraft else{done("manual");return}
+        guard service.owns(web.url?.host), mode != "blocked", authPanel==nil,!web.isLoading else{done("busy");return}
         used=true
         web.callAsyncJavaScript("""
         if (location.hostname === "chatgpt.com" && (location.pathname.split("/")[1] === "codex") !== codexTab) return 'blocked';
@@ -174,8 +181,8 @@ final class WebPane:PaintView, WKNavigationDelegate, WKUIDelegate, NSWindowDeleg
     }
     /// Only the native panel's explicit Send command calls this. Never retry a click.
     func send(_ text:String,done:@escaping(String)->Void){
-        guard service != .codex else {done("manual");return}
-        guard web.url?.scheme=="https",web.url?.host==service.domain,mode != "blocked",
+        guard service.canSend else {done("manual");return}
+        guard web.url?.scheme=="https",service.owns(web.url?.host),mode != "blocked",
               authPanel==nil,!web.isLoading,window != nil else {done("busy");return}
         used=true
         web.callAsyncJavaScript("""

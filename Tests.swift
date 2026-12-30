@@ -131,7 +131,7 @@ import Darwin
         snapshot("expanded")
         headerChecks("expanded")
         app.toggleLabels()
-        check(app.head.frame.height==36 && app.webArea.frame.height==app.root.frame.height-80,"content gains 24 points")
+        check(app.head.frame.height==36 && app.webArea.frame.height==app.root.frame.height-37,"content gains 43 points with bottom actions hidden")
         @MainActor func moveEvent(_ f:NSEvent.ModifierFlags)->NSEvent{
             NSEvent.mouseEvent(with:.leftMouseDown,location:NSPoint(x:160,y:120),modifierFlags:f,timestamp:0,windowNumber:app.panel.windowNumber,context:nil,eventNumber:2,clickCount:1,pressure:1)!
         }
@@ -307,21 +307,130 @@ import Darwin
         check(app.panes.values.allSatisfy{$0.web.configuration.websiteDataStore===sharedProfile} && app.pane(.chatGPT)===keeper,"return to shared without discarding source")
         check(app.strip.selection.isEmpty,"stale draft destinations reset")
         app.configure(Service.allCases,.single)
+        Website.runTests(check)
+        let catalog=Service.catalog()
+        let pplx=Service.site(Website.suggestions[0]), kimi=Service.site(Website.suggestions[1])
+        let manager=ServicePicker(Service.allCases,order:catalog,current:.chatGPT)
+        manager.loadView()
+        check(manager.draft.all==catalog && manager.chosen==Service.allCases,"website presets leave existing tabs unchanged")
+        check(!manager.addSite(address:"kimi.com",name:"") && manager.chosen.contains(kimi),"website duplicate activates preset")
+        manager.setVisible(pplx,true)
+        check(manager.addSite(address:"assistant.example.org/chat",name:"내 비서"),"website add")
+        if let custom=manager.chosen.first(where:{$0.isCustom}){
+            let order=catalog+[custom]
+            check(!manager.addSite(address:"https://assistant.example.org/chat/",name:"duplicate") && manager.chosen==order,"website duplicate rejected")
+            check(manager.addSite(address:"two.example.org",name:"") && manager.chosen==order && manager.draft.all.count==10,"website visible cap")
+            manager.removeSite(manager.draft.all.last!)
+            manager.shift(custom,-1)
+            let suite="local.personal.MandooChat.Tests."+UUID().uuidString
+            if let storage=UserDefaults(suiteName:suite) {
+                defer {storage.removePersistentDomain(forName:suite)}
+                manager.draft.save(storage)
+                check(TabOrder(defaults:storage)==manager.draft,"website order, visibility and profile persist")
+                manager.removeSite(custom)
+                manager.draft.save(storage)
+                check(TabOrder(defaults:storage).all==catalog && Website.load(storage).isEmpty,"website deletion persists")
+            }
+            app.strip.entry.string=""
+            app.configure(order,.comparison,order:order)
+            let frames=app.list.compactMap{app.panes[$0]?.frame}
+            check(frames.count==9 && frames.allSatisfy {f in f.width>0 && f.height>0 && frames.filter{f.intersects($0)}.count==1},"website nine comparison panes")
+            check(shortcut("9",25,[.command]) && app.selected==custom && app.tabButton(custom).indexKey==9,"website ninth shortcut")
+            check(!app.strip.recipients.contains(custom),"custom site excluded from editor")
+            let local=app.pane(custom)
+            check(local.web.configuration.userContentController.userScripts.isEmpty && local.web.configuration.websiteDataStore !== sharedProfile,"custom site separate store, no injected scripts")
+            check(custom.owns("www.assistant.example.org") && !custom.owns("assistant.example.org.other.org"),"custom host boundaries")
+            await fixture(custom,"<textarea>untouched</textarea>")
+            let blockedPut:String=await withCheckedContinuation {c in local.put("local"){c.resume(returning:$0)}}
+            let blockedSend:String=await withCheckedContinuation {c in local.send("local"){c.resume(returning:$0)}}
+            check(blockedPut=="manual" && blockedSend=="manual","custom manual input only")
+            app.configure([custom,.chatGPT],.single,order:order)
+            app.select(custom)
+            check(!local.stateLabel.isHidden && local.stateLabel.stringValue==custom.domain,"custom visible domain")
+            _=await inspect(local,"window.pageMarker='unchanged'")
+            app.select(.chatGPT);app.select(custom);app.hide();app.show()
+            let marker=await inspect(local,"window.pageMarker")
+            check(app.focused===local && marker=="unchanged","custom switch and hide reuse page")
+            app.configure([custom,pplx,kimi],.comparison,order:[custom]+catalog)
+            app.toggleDraft()
+            check(app.strip.targets==[pplx,kimi] && !app.strip.send.isEnabled && app.strip.apply.isEnabled,"website draft group")
+            check(shortcut("1",18,.option) && app.strip.targets==[pplx,kimi] && shortcut("2",19,.option) && app.strip.targets==[kimi],"custom skipped without changing shortcut numbers")
+            app.strip.selectAllTargets()
+            check(app.strip.targets==[pplx,kimi],"website select drafts")
+            for (s,selector) in [(kimi,"class='chat-input-editor'"),(pplx,"id='ask-input'"),(pplx,"data-lexical-editor='true'")] {
+                await fixture(s,"<main><div \(selector) role='textbox' contenteditable='true'><p><br></p></div></main>")
+                let site=app.pane(s)
+                let fill:String=await withCheckedContinuation {c in site.put("샘플"){c.resume(returning:$0)}}
+                let manual:String=await withCheckedContinuation {c in site.send("local"){c.resume(returning:$0)}}
+                let contents=await inspect(site,"document.querySelector('[role=textbox]').innerText.trim()")
+                check(fill=="filled" && contents=="샘플" && manual=="manual","\(s.name) local draft only")
+            }
+            let field="<div data-lexical-editor='true' role='textbox' contenteditable='true'><p><br></p></div>"
+            for page in ["<main>"+field+field+"</main>", "<main>"+field+"<button aria-label='로그인'>Login</button></main>"] {
+                await fixture(pplx,page)
+                let result:String=await withCheckedContinuation {c in app.pane(pplx).put("local"){c.resume(returning:$0)}}
+                let unmodified=await inspect(app.pane(pplx),"document.querySelector('[role=textbox]').innerText.trim()")
+                check(["missing","busy"].contains(result) && unmodified.isEmpty,"Perplexity skips ambiguous and signed-out editors")
+            }
+            app.configure([.chatGPT,.grok],.comparison,order:catalog)
+            check(app.panes[custom]==nil && !app.tabs.contains{$0.provider==custom} && !app.hiddenHistory.contains{$0.shown.contains(custom)},"website removal releases views")
+        }
+        if !app.strip.isHidden {app.toggleDraft()}
+        app.configure([.chatGPT,.grok],.comparison,order:catalog)
+        app.select(.grok)
+        let originalArea=app.webArea.frame
+        @MainActor func event(_ type:NSEvent.EventType,_ y:CGFloat)->NSEvent {
+            NSEvent.mouseEvent(with:type,location:NSPoint(x:46,y:y),modifierFlags:[],timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:app.panel.windowNumber,context:nil,eventNumber:2,clickCount:1,pressure:1)!
+        }
+        app.panel.sendEvent(event(.mouseMoved,15))
+        check(app.bottom.isHidden && originalArea.minY==0,"toolbar hidden until edge")
+        app.panel.sendEvent(event(.mouseMoved,6))
+        check(!app.bottom.isHidden && app.webArea.frame==originalArea && app.bottom.frame.minY==0,"toolbar edge overlay without layout shift")
+        app.flash("검사")
+        app.track(event(.leftMouseDown,20))
+        check(app.selected == .grok && app.root.hitTest(NSPoint(x:46,y:20))===app.newButton && !app.toast.frame.intersects(app.bottom.frame),"toolbar click cannot switch underlying pane")
+        app.track(event(.leftMouseDown,120))
+        check(app.selected == .chatGPT,"toolbar regular click still selects pane")
+        app.panel.sendEvent(event(.mouseMoved,90))
+        app.panel.sendEvent(event(.mouseMoved,32))
+        await wait(270)
+        check(app.barShown,"toolbar re-entry cancels dismissal")
+        app.toggleDraft()
+        app.panel.sendEvent(event(.mouseMoved,66))
+        await wait(270)
+        check(app.barShown && !app.strip.frame.intersects(app.bottom.frame),"toolbar holds while aiming at editor controls")
+        app.toggleDraft()
+        app.root.onPointer?(nil)
+        await wait(270)
+        check(app.bottom.isHidden && app.webArea.frame==originalArea,"toolbar exit restores full view")
+        app.toggleBarPin()
+        check(!app.bottom.isHidden && app.webArea.frame.minY==43,"toolbar always-visible preference")
+        app.toggleBarPin()
+        check(app.bottom.isHidden && app.webArea.frame==originalArea,"toolbar unpin restores auto-hide")
+        app.configure(Service.allCases,.single,order:catalog)
+        app.fit(NSRect(x:100,y:100,width:532,height:675),on:app.safeArea)
+        app.toast.isHidden=true
+        app.root.onPointer?(NSPoint(x:100,y:4))
+        snapshot("hover")
+        app.hide();app.show()
+        check(app.bottom.isHidden && shortcut("E",14,[.shift,.command]) && !app.strip.isHidden,"toolbar hidden on reopen, keyboard remains active")
+        app.toggleDraft()
+        app.setLayout(.single)
         print("Synthetic exercise process MB excluding web content",footprintMB())
         if CommandLine.arguments.contains("--live") {
-            app.setLayout(.comparison)
-            for p in app.panes.values {p.home()}
+            app.configure(catalog,.comparison,order:catalog)
+            for s in catalog {app.pane(s).home()}
             await wait(2300)
             _=await until(16000){app.panes.values.allSatisfy{!$0.web.isLoading}}
             await wait(1300)
             app.setLayout(.single);app.select(.chatGPT);await wait(350)
             snapshot("public")
             app.setLayout(.comparison);await wait(350)
-            for s in Service.allCases {
+            for s in catalog {
                 let p=app.pane(s)
                 let screen=await inspect(p,"JSON.stringify([document.readyState, document.body?.innerText.length>50,document.querySelectorAll('textarea,[contenteditable=true]').length,!!document.querySelector('input[type=password]'),document.title.slice(0,42)])")
                 print("Public, no account",s.name,p.web.url?.host ?? "-",p.mode,screen.replacingOccurrences(of:"\u{b7}",with:","))
-                let markers = await inspect(p,"JSON.stringify(Array.from(document.querySelectorAll('textarea,[contenteditable=true]')).map(e=>[e.tagName,e.getAttribute('role'),e.getAttribute('aria-label'),e.getAttribute('placeholder'),e.id,e.className?.slice(0,75),e.getBoundingClientRect().width]))")
+                let markers = await inspect(p,"JSON.stringify(Array.from(document.querySelectorAll('textarea,[contenteditable=true]')).map(e=>[e.tagName,e.getAttribute('role'),e.getAttribute('aria-label'),e.getAttribute('placeholder'),e.id,e.className?.slice(0,75),e.getBoundingClientRect().width,e.getAttribute('data-lexical-editor'),e.closest('main')!==null,e.closest('form')!==null,e.closest('[data-testid]')?.getAttribute('data-testid')]))")
                 let status:String=await withCheckedContinuation {c in p.state{c.resume(returning:$0)}}
                 print("Public composer",s.name,markers.replacingOccurrences(of:"\u{b7}",with:","),status)
                 check(!p.loadFailure && p.web.url?.scheme=="https" && p.web.url.map{s.destination($0) == .service || s.destination($0) == .authentication}==true,"\(s.name) public navigation")
@@ -349,6 +458,7 @@ import Darwin
     }
     func content(_ s:Service) -> String {
         switch s {
+        case .site: return "<main></main>"
         case .chatGPT:
             return "<form data-chatgpt-composer data-thread-find-composer='true'><textarea id='prompt-textarea'></textarea><button data-testid='send-button' aria-label='Send prompt'>Send</button></form>"
         case .gemini:
@@ -506,10 +616,10 @@ import Darwin
     if let storage=UserDefaults(suiteName:id) {
         defer {storage.removePersistentDomain(forName:id)}
         app.tabOrder.save(storage)
-        check(TabOrder(defaults:storage)==app.tabOrder,"persist and reload full order")
+        check(TabOrder(defaults:storage).shown==app.tabOrder.shown,"persist and reload visible order")
         storage.set([4,4,-1,6,1,90],forKey:"serviceOrder")
         let recovered=TabOrder(defaults:storage)
-        check(recovered.all.count==6 && Set(recovered.all).count==6,"sanitize duplicate and invalid order")
+        check(recovered.all.count==8 && Set(recovered.all).count==8,"sanitize duplicate and invalid order")
     }
     app.hideTab(.gena)
     check(app.enabled==[.claude,.chatGPT] && app.selected == .chatGPT && app.strip.entry.string.hasPrefix("순서"),"hide chooses adjacent tab and keeps unsent text")

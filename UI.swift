@@ -52,7 +52,7 @@ final class MandooWindow: NSPanel {
             performDrag(with:event)
             return
         }
-        if event.type == .keyDown || event.type == .leftMouseDown || event.type == .rightMouseDown {input?(event)}
+        if event.type == .mouseMoved || event.type == .keyDown || event.type == .leftMouseDown || event.type == .rightMouseDown {input?(event)}
         super.sendEvent(event)
     }
     override func performKeyEquivalent(with event:NSEvent) -> Bool {
@@ -152,6 +152,17 @@ enum Marks {
         }
     }
     static func draw(_ s:Service, in area:NSRect, flipped:Bool=true, alpha:CGFloat=1){
+        if s.website != nil {
+            let size=min(area.width,area.height)
+            let r=NSRect(x:area.midX-size/2,y:area.midY-size/2,width:size,height:size)
+            s.color.withAlphaComponent(alpha*0.20).setFill()
+            NSBezierPath(roundedRect:r,xRadius:size*0.28,yRadius:size*0.28).fill()
+            let initial=String(s.name.prefix(1)).uppercased() as NSString
+            let attrs:[NSAttributedString.Key:Any]=[.font:NSFont.systemFont(ofSize:size*0.69,weight:.bold),.foregroundColor:s.color.withAlphaComponent(alpha)]
+            let measure=initial.size(withAttributes:attrs)
+            initial.draw(at:NSPoint(x:round(r.midX-measure.width/2),y:floor(r.midY-measure.height/2)),withAttributes:attrs)
+            return
+        }
         guard let img=art[s] else {
             if let symbol=icon(s.symbol,min(16,area.height),weight:.semibold) {
                 let factor=min(area.width/symbol.size.width,area.height/symbol.size.height)
@@ -291,7 +302,13 @@ final class MandooButton:NSButton {
                 }
                 return
             }
-            let name=label(w<92 ? s.shortName : s.name,size:w<76 ? 11:12,weight:.semibold,color:isChosen ? .labelColor:.labelColor.withAlphaComponent(0.84))
+            let proposed=w<92 ? s.shortName:s.name
+            let room=w>=125 ? w-56:w>=85 ? w-32:w-4
+            var display=proposed
+            while display.count>1 && label(display+(display==proposed ? "":"…"),size:w<76 ? 11:12,weight:.semibold,color:fg).size().width>room {
+                display.removeLast()
+            }
+            let name=label(display+(display==proposed ? "":"…"),size:w<76 ? 11:12,weight:.semibold,color:isChosen ? .labelColor:.labelColor.withAlphaComponent(0.84))
             if w>=125 {
                 let total=22+name.size().width+31
                 let start=(w-total)/2
@@ -313,7 +330,7 @@ final class MandooButton:NSButton {
         if let s=provider {
             let markSize:CGFloat=14
             let title=label(s.shortName,size:w<64 ? 10:11,weight:.semibold,color:fg)
-            let wide=w>=56
+            let wide=w>=56 && title.size().width+23<=w
             let start=(w-(wide ? title.size().width+19:markSize))/2
             Marks.draw(s,in:NSRect(x:start,y:mid-7,width:markSize,height:markSize),alpha:isChosen ? 1:0.48)
             if wide {paint(title,x:start+19,y:mid)}
@@ -390,6 +407,7 @@ final class ComposeStrip:PaintView {
     let close=MandooButton("xmark",help:"공통 질문 닫기  Esc")
     let copyText=MandooButton("doc.on.doc",help:"질문 복사")
     let line=PaintView(Theme.hairline)
+    private var displayedTabs:[Service]=[]
     var recipients:[Service]=[]
     var toggles:[MandooButton]=[]
     var selection:Set<Service>=[]
@@ -409,12 +427,13 @@ final class ComposeStrip:PaintView {
         scroller.drawsBackground=true;scroller.layer?.borderWidth=1;scroller.layer?.borderColor=Theme.hairline.cgColor
         entry.setAccessibilityLabel("공통 질문")
         for v in [line,scroller,info,detail,apply,send,copyText,close] as [NSView] {addSubview(v)}
-        for s in Service.allCases {
+        for s in Service.catalog() {
             let b=MandooButton("",help:s.name)
             b.provider=s;b.invoke={[weak self] in self?.toggle(s)}
             addSubview(b);toggles.append(b)
         }
         info.outlined=true
+        updateTargets()
         info.invoke={[weak self] in self?.selectAllTargets()}
         entry.run={[weak self] action in
             guard let self,!self.busy else{return}
@@ -441,52 +460,58 @@ final class ComposeStrip:PaintView {
     }
     func selectAllTargets(){
         guard !busy else{return}
-        let available=Set(recipients.filter{$0 != .codex})
+        let available=Set(recipients)
         selection=selection.isSuperset(of:available) ? []:available
         resetResults();updateTargets();window?.makeFirstResponder(entry)
     }
     func toggle(_ service:Service) {
-        guard !busy else{return}
+        guard !busy,service.canDraft,recipients.contains(service) else{return}
         if selection.contains(service) {selection.remove(service)} else {selection.insert(service)}
         resetResults();updateTargets();window?.makeFirstResponder(entry)
     }
-    func setRecipients(_ value:[Service]){
-        guard value != recipients else{return}
+    func setRecipients(_ displayed:[Service]){
+        let value=displayed.filter{$0.canDraft}
+        guard displayedTabs != displayed else{return}
+        displayedTabs=displayed
         let old=Set(recipients)
         recipients=value
         if old==Set(value) {
             updateTargets();needsLayout=true
             return
         }
-        if !old.isEmpty && !entry.string.isEmpty {
+        if !entry.string.isEmpty {
             selection.formIntersection(value)
         } else {
-            selection=Set(value.filter{$0 != .codex || value.count==1})
+            selection=Set(value.filter{$0.canSend})
+            if selection.isEmpty {selection=Set(value.filter{$0 != .codex || value.count==1})}
         }
         for b in toggles {b.result=nil}
         updateTargets();needsLayout=true
     }
     func updateTargets(){
-        for (s,b) in zip(Service.allCases,toggles) {
+        for (s,b) in zip(Service.catalog(),toggles) {
             b.isHidden = !recipients.contains(s)
             b.isChosen=selection.contains(s);b.isEnabled = !busy
             let value=b.isChosen ? "선택됨":"제외됨"
             b.setAccessibilityLabel(s.name+" "+value)
             if b.result==nil {
-                b.toolTip=s.name+"  "+value+"  ⌥"+String((recipients.firstIndex(of:s) ?? 0)+1)+(s == .codex ? "  초안만 지원":"")
+                b.toolTip=s.name+"  "+value+"  ⌥"+String((displayedTabs.firstIndex(of:s) ?? 0)+1)+(!s.canSend ? "  초안만 지원":"")
             }
         }
         apply.isEnabled = !busy && !targets.isEmpty
-        send.isEnabled = !busy && targets.contains{$0 != .codex}
+        send.isEnabled = !busy && targets.contains{$0.canSend}
         close.isEnabled = !busy
         entry.isEditable = !busy
-        let n=targets.filter{$0 != .codex}.count
-        let all=recipients.filter{$0 != .codex}.count
-        info.isEnabled = !busy && all>0
-        info.caption=(n==all && n>0) ? "전체 해제":"전체 선택"
+        let n=targets.filter{$0.canSend}.count
+        info.isEnabled = !busy && !recipients.isEmpty
+        info.caption=(!recipients.isEmpty && targets.count==recipients.count) ? "전체 해제":"전체 선택"
         info.setAccessibilityLabel(info.caption)
         send.caption=busy ? "처리 중":n==0 ? "보내기":"\(n)곳에 보내기"
-        detail.stringValue=busy ? "선택한 입력창을 확인하고 있습니다…":targets.isEmpty ? "전송 대상을 선택하세요":targets.contains(.codex) ? "Codex는 초안만 지원합니다":"↩ 바로 전송     ⇧↩ 줄바꿈"
+        if recipients.isEmpty {detail.stringValue="복사 후 사이트에 직접 붙여 넣으세요"}
+        else if busy {detail.stringValue="처리 중…"}
+        else if targets.isEmpty {detail.stringValue="대상을 선택하세요"}
+        else if targets.contains(where:{!$0.canSend}) {detail.stringValue="초안 전용 서비스는 직접 전송하세요"}
+        else {detail.stringValue="↩ 바로 전송     ⇧↩ 줄바꿈"}
         detail.toolTip=targets.map{$0.name}.joined(separator:", ")
         send.setAccessibilityLabel(send.caption+"   ↩")
     }
@@ -508,110 +533,13 @@ final class ComposeStrip:PaintView {
         send.frame=NSRect(x:w-141,y:7,width:129,height:32)
     }
 }
-/// Edits are local until the user chooses how the tabs will be displayed.
-final class ServicePicker: NSViewController {
-    var draft:TabOrder
-    private let current:Service
-    private var boxes:[Service:NSButton]=[:]
-    private var marks:[Service:BrandIcon]=[:]
-    private var badges:[Service:NSTextField]=[:]
-    private var arrows:[Service:[MandooButton]]=[:]
-    private let single=MandooButton("rectangle",title:"탭으로 보기",help:"선택한 탭을 표시합니다")
-    private let compare=MandooButton("rectangle.split.2x1",title:"나란히 보기",help:"두 개 이상을 선택하면 비교할 수 있습니다")
-    private let summary=textLabel("",12,.medium)
-    var apply:(([Service],Presentation,[Service])->Void)?
-    init(_ selected:[Service],order:[Service]=Service.allCases,current:Service?=nil){
-        draft=TabOrder(order:order,showing:selected)
-        self.current=current ?? selected.first ?? .chatGPT
-        super.init(nibName:nil,bundle:nil)
-    }
-    required init?(coder:NSCoder){fatalError()}
-    var chosen:[Service]{draft.shown}
-    override func loadView(){
-        let base=PaintView(Theme.chrome)
-        base.frame=NSRect(x:0,y:0,width:330,height:370)
-        let head=textLabel("탭 관리",16,.semibold)
-        head.textColor = .labelColor
-        head.frame=NSRect(x:17,y:327,width:78,height:25);base.addSubview(head)
-        summary.frame=NSRect(x:85,y:330,width:60,height:18);base.addSubview(summary)
-        let only=MandooButton("",title:"현재 탭만",help:"현재 탭 하나만 선택") {[weak self] in
-            guard let self else{return}
-            self.draft.visible=[self.current];self.update()
-        }
-        let all=MandooButton("",title:"전체 선택",help:"모든 탭을 선택") {[weak self] in
-            self?.draft.visible=Set(Service.allCases);self?.update()
-        }
-        only.frame=NSRect(x:174,y:325,width:67,height:28)
-        all.frame=NSRect(x:246,y:325,width:67,height:28)
-        for b in [only,all] {b.outlined=true;base.addSubview(b)}
-        let hint=textLabel("상단 탭을 드래그해 순서를 바꿀 수도 있어요.",11)
-        hint.frame=NSRect(x:17,y:301,width:296,height:18);base.addSubview(hint)
-        for y in [295,61] {
-            let line=PaintView(Theme.hairline);line.frame=NSRect(x:16,y:y,width:298,height:1);base.addSubview(line)
-        }
-        for s in Service.allCases {
-            let box=NSButton(checkboxWithTitle:s == .codex ? "Codex Cloud":s.name,target:self,action:#selector(changed(_:)))
-            box.tag=s.rawValue;box.font = .systemFont(ofSize:13,weight:.medium)
-            base.addSubview(box);boxes[s]=box
-            let logo=BrandIcon(frame:.zero);logo.service=s;marks[s]=logo;base.addSubview(logo)
-            let badge=textLabel("",11,.medium);badge.alignment = .center;badges[s]=badge;base.addSubview(badge)
-            let up=MandooButton("chevron.up",help:s.name+" 앞쪽으로") {[weak self] in self?.shift(s,-1)}
-            let down=MandooButton("chevron.down",help:s.name+" 뒤쪽으로") {[weak self] in self?.shift(s,1)}
-            for b in [up,down] {base.addSubview(b)}
-            arrows[s]=[up,down]
-        }
-        single.outlined=true;compare.filled=true
-        single.frame=NSRect(x:15,y:14,width:146,height:34)
-        compare.frame=NSRect(x:168,y:14,width:146,height:34)
-        single.invoke={ [weak self] in self?.commit(.single) }
-        compare.invoke={ [weak self] in self?.commit(.comparison) }
-        base.addSubview(single);base.addSubview(compare)
-        view=base;update()
-    }
-    func shift(_ s:Service,_ step:Int){
-        guard let i=draft.all.firstIndex(of:s),draft.all.indices.contains(i+step) else{return}
-        draft.all.swapAt(i,i+step);update()
-    }
-    func setVisible(_ s:Service, _ on:Bool){
-        if on {draft.visible.insert(s)}else{draft.visible.remove(s)}
-        update()
-    }
-    @objc private func changed(_ box:NSButton){
-        guard let s=Service(rawValue:box.tag) else{return}
-        setVisible(s,box.state == .on)
-    }
-    func update(){
-        let items=chosen
-        summary.stringValue="\(items.count) / \(Service.allCases.count)"
-        for (i,s) in draft.all.enumerated() {
-            let y=260-CGFloat(i)*38
-            let num=items.firstIndex(of:s)
-            boxes[s]?.state = num == nil ? .off:.on
-            boxes[s]?.frame=NSRect(x:50,y:y,width:146,height:30)
-            marks[s]?.frame=NSRect(x:15,y:y+4,width:23,height:23)
-            marks[s]?.alphaValue=num == nil ? 0.45:1
-            badges[s]?.frame=NSRect(x:197,y:y+6,width:47,height:17)
-            badges[s]?.textColor=num == nil ? .tertiaryLabelColor:Theme.accent
-            badges[s]?.stringValue=num.map{"⌘"+String($0+1)} ?? "숨김"
-            arrows[s]?[0].frame=NSRect(x:252,y:y,width:28,height:30)
-            arrows[s]?[1].frame=NSRect(x:284,y:y,width:28,height:30)
-            arrows[s]?[0].isEnabled=i>0;arrows[s]?[1].isEnabled=i<draft.all.count-1
-        }
-        single.isEnabled = !items.isEmpty;compare.isEnabled=items.count>1
-    }
-    func commit(_ kind:Presentation){
-        guard !chosen.isEmpty,kind == .single || chosen.count>1 else{return}
-        apply?(chosen,kind,draft.all)
-    }
-}
-
 final class ShortcutCard:NSViewController {
     var services:[Service]=[]
     var hotKey=""
     override func loadView(){
         let rows=[("창 표시 및 숨기기",hotKey),("창 어디서나 이동","⌥ 드래그"),("탭 번호 보기","⌘ 누르기"),("서비스 전환",services.count==1 ? "⌘1":"⌘1 – ⌘"+String(services.count)),
             ("탭 관리","⇧⌘S"),("선택한 탭 이동","⌃⇧⌘← / →"),("숨긴 탭 복원","⇧⌘T"),("한 화면 / 나란히 보기","⇧⌘D"),("공통 질문 열기","⇧⌘E"),("선택한 입력란에 초안 넣기","⌘↩"),
-            ("선택한 채팅에 바로 전송","↩"),("줄바꿈","⇧↩"),("공통 질문 대상 전환","⌥1 – 6"),("미리 보고 전송","⇧⌘↩"),("새 채팅","⌘N"),("빠른 초안으로 접기","⇧⌘M"),("항상 위에 고정","⇧⌘P"),
+            ("선택한 채팅에 바로 전송","↩"),("줄바꿈","⇧↩"),("공통 질문 대상 전환","⌥1 – 9"),("미리 보고 전송","⇧⌘↩"),("새 채팅","⌘N"),("빠른 초안으로 접기","⇧⌘M"),("항상 위에 고정","⇧⌘P"),
             ("공통 질문 닫기","Esc"),("단축키 보기","⌘/")]
         let pane=PaintView(Theme.chrome)
         pane.frame=NSRect(x:0,y:0,width:310,height:CGFloat(rows.count*27+68))

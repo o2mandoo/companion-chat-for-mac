@@ -1,7 +1,14 @@
 // WKContentWorld.defaultClient. Only the explicit send operation may click a button.
 (() => {
   'use strict';
+  // Both hostnames are accepted only for these two built-in, draft-only presets.
+  const draftHosts = new Map([
+    ['kimi.com', 'kimi.com'], ['www.kimi.com', 'kimi.com'],
+    ['perplexity.ai', 'perplexity.ai'], ['www.perplexity.ai', 'perplexity.ai']
+  ]);
   const routes = new Map([
+    ['kimi.com', /^\/(?:chat\/[\w-]+\/?)?$/],
+    ['perplexity.ai', /^\/(?:search\/[\w.-]+\/?)?$/],
     ['chatgpt.com', /^\/(?:c\/[\w-]+\/?)?$/],
     ['gena.kr', /^\/chat\/$/],
     ['claude.ai', /^\/(?:new|chat\/[\w-]+)\/?$/],
@@ -30,6 +37,19 @@
     'button[aria-label*="생성 중지"]', 'button.stop-button'
   ].join(',');
   const selectors = {
+    'kimi.com': [
+      '.chat-input-editor[contenteditable="true"]',
+      '.chat-input-editor [contenteditable="true"]',
+      '.chat-input textarea[placeholder*="Kimi" i]',
+      'main [data-testid="chat-input"][contenteditable="true"]'
+    ].join(','),
+    'perplexity.ai': [
+      '#ask-input[contenteditable="true"][role="textbox"]',
+      '#ask-input[contenteditable="true"][data-lexical-editor="true"]',
+      '#ask-input [contenteditable="true"][role="textbox"]',
+      'textarea#ask-input',
+      'main [data-lexical-editor="true"][role="textbox"][contenteditable="true"]'
+    ].join(','),
     'gena.kr': 'form textarea[aria-label="메시지 입력"]',
     'chatgpt.com': '#prompt-textarea, #mobile-composer-prompt, [data-mobile-composer-prompt], form[data-chatgpt-composer] .ProseMirror, form[data-chatgpt-composer] textarea, form[data-chatgpt-composer] [contenteditable="true"]',
     'claude.ai': [
@@ -54,12 +74,13 @@
   // ChatGPT and the Codex task editor share an origin, but never share selectors.
   function provider() {
     if (location.hostname === 'chatgpt.com' && /^\/codex\/?$/.test(location.pathname)) return 'codex';
-    return routes.get(location.hostname)?.test(location.pathname) ? location.hostname : null;
+    const host = draftHosts.get(location.hostname) || location.hostname;
+    return routes.get(host)?.test(location.pathname) ? host : null;
   }
   function supported(service) {
     if (!service || window !== window.top || location.protocol !== 'https:' || location.port) return false;
     if (/^https:\/\/[^/]*@/i.test(location.href)) return false;
-    if (service === 'codex' && (location.search || location.hash)) return false;
+    if ((service === 'codex' || draftHosts.has(service)) && (location.search || location.hash)) return false;
     if (service === 'gena.kr') {
       const params = [...new URLSearchParams(location.search)];
       return !location.hash && (!params.length || (params.length === 1 &&
@@ -96,12 +117,18 @@
     const service = provider();
     if (!supported(service)) return {state:'unsupported'};
     if ([...document.querySelectorAll(blocked + ',' + pending)].some(visible)) return {state:'busy'};
+    if (draftHosts.has(service) && [...document.querySelectorAll(auth)].some(visible)) return {state:'busy'};
     const inputs = [...document.querySelectorAll(selectors[service])].filter(el => {
       if (!(textarea(el) || (el.isContentEditable && el.hasAttribute('contenteditable'))) ||
           !visible(el) || el.closest(exclusions)) return false;
       if (service === 'codex' ? !codexTask(el) : el.closest(codexScope)) return false;
       const form = el.closest('form');
       if (form?.querySelector('input[type="password"],input[type="email"],input[autocomplete="username"]')) return false;
+      if (draftHosts.has(service)) {
+        if (el.closest('[data-workspace-id],[data-project-id],[data-work-composer],[data-mode="work"],[data-mode="agent"],[data-mode="research"]')) return false;
+        if (form?.querySelector('input:not([type="hidden"],[type="file"],[type="submit"],[type="button"]), select')) return false;
+        if (form?.hasAttribute('action') && form.action !== location.href) return false;
+      }
       if (location.hostname === 'grok.com' && textarea(el) &&
           !el.closest('.query-bar,[data-testid="grok-composer"]') &&
           !el.matches('[data-testid="chat-input"]') &&
@@ -194,8 +221,8 @@
   async function send(text, expectedService) {
     if (sending) return 'busy';
     if (!supported(provider())) return 'unsupported';
-    if (provider() !== expectedService) return 'blocked';
-    if (expectedService === 'codex') return 'manual';
+    if (provider() !== (draftHosts.get(expectedService) || expectedService)) return 'blocked';
+    if (expectedService === 'codex' || draftHosts.has(expectedService)) return 'manual';
     if (typeof text !== 'string' || !text.trim()) return 'failed';
     sending = true;
     const cancel = new AbortController();
@@ -252,13 +279,14 @@
     fill(text, beforeInsert = null) {
       try {
         if (typeof text !== 'string' || !text.trim()) return 'failed';
-        const {el, state, service} = inspect();
+        const {el, state, service} = inspect(), initialURL = location.href;
         if (state !== 'empty') return state;
         if (!activate(el)) return 'busy';
         // Focus can cause a SPA to replace the editor or restore an earlier draft.
         const now = inspect();
         if (now.state !== 'empty') return now.state;
-        if (now.el !== el || now.service !== service || !el.contains(document.activeElement)) return 'busy';
+        if (now.el !== el || now.service !== service || location.href !== initialURL ||
+            !el.contains(document.activeElement)) return 'busy';
         if (beforeInsert && !beforeInsert()) return 'blocked';
         if (textarea(el)) {
           if (el.maxLength >= 0 && text.length > el.maxLength) return 'failed';

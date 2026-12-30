@@ -1,19 +1,77 @@
 import AppKit
 import WebKit
 
-enum Service: Int, CaseIterable {
+enum Service: Hashable {
     case chatGPT, grok, gemini, claude, codex, gena
 
-    var name: String { ["ChatGPT","Grok","Gemini","Claude","Codex","GenA"][rawValue] }
-    var symbol: String { ["bubble.left.fill","circle.lefthalf.filled","sparkle","sun.max.fill","chevron.left.forwardslash.chevron.right","hexagon.fill"][rawValue] }
-    var color: NSColor { [NSColor.systemTeal,.labelColor,.systemIndigo,.systemOrange,.systemBlue,.systemPurple][rawValue] }
-    var domain: String { ["chatgpt.com","grok.com","gemini.google.com","claude.ai","chatgpt.com","gena.kr"][rawValue] }
-    var home: URL { URL(string: "https://" + domain + ["/","/","/app","/new","/codex","/chat/"][rawValue])! }
-    var targetName:String {self == .codex ? "codex":domain}
-    var shortName:String {self == .chatGPT ? "GPT":name}
+    case site(Website)
+
+    // Values 0 through 5 and their profile identifiers are stable across upgrades.
+    static let allCases: [Service] = [.chatGPT, .grok, .gemini, .claude, .codex, .gena]
+    static let maxVisible = 9
+    static func catalog(_ custom: [Website] = []) -> [Service] {
+        allCases + (Website.suggestions + custom).map(Service.site)
+    }
+    var website: Website? {
+        if case .site(let value) = self { return value }
+        return nil
+    }
+    var rawValue: Int {
+        switch self {
+        case .chatGPT: return 0
+        case .grok: return 1
+        case .gemini: return 2
+        case .claude: return 3
+        case .codex: return 4
+        case .gena: return 5
+        case .site(let w): return w.id
+        }
+    }
+    init?(rawValue: Int) {
+        guard let service=Self.catalog().first(where:{$0.rawValue == rawValue}) else {return nil}
+        self=service
+    }
+    var isPreset: Bool {
+        guard let w=website else { return false }
+        return Website.suggestions.contains(w)
+    }
+    var isCustom: Bool { website != nil && !isPreset }
+    var canDraft: Bool { !isCustom }
+    var canSend: Bool { self != .codex && website == nil }
+    var name: String { website?.name ?? ["ChatGPT","Grok","Gemini","Claude","Codex","GenA"][rawValue] }
+    var symbol: String {
+        if isPreset { return rawValue == 6 ? "asterisk" : "k.circle.fill" }
+        if isCustom { return "globe" }
+        return ["bubble.left.fill","circle.lefthalf.filled","sparkle","sun.max.fill","chevron.left.forwardslash.chevron.right","hexagon.fill"][rawValue]
+    }
+    var color: NSColor {
+        if isPreset { return rawValue == 6 ? .systemTeal : .systemBlue }
+        if isCustom {return [.systemPurple,.systemBrown,.systemPink,.systemIndigo,.systemBlue,.systemGreen][rawValue%6]}
+        return [NSColor.systemTeal,.labelColor,.systemIndigo,.systemOrange,.systemBlue,.systemPurple][rawValue]
+    }
+    var domain: String {
+        if let value=website {return value.url.host ?? ""}
+        return ["chatgpt.com","grok.com","gemini.google.com","claude.ai","chatgpt.com","gena.kr"][rawValue]
+    }
+    var home: URL {
+        if let value=website {return value.url}
+        return URL(string:"https://" + domain + ["/","/","/app","/new","/codex","/chat/"][rawValue])!
+    }
+    var targetName: String { self == .codex ? "codex":domain }
+    var shortName: String {
+        if let w=website {return isPreset && w.id==6 ? "Pplx" : String(w.name.prefix(6))}
+        return self == .chatGPT ? "GPT":name
+    }
     var badgeColor:NSColor {self == .grok ? .labelColor : self == .chatGPT ? NSColor.systemTeal : color}
     var storeID: UUID {
-        UUID(uuidString: "F39AB42E-4BFA-4F8C-9B72-41BB51A3211\(rawValue)")!
+        if let value=website {return value.storeID}
+        return UUID(uuidString: "F39AB42E-4BFA-4F8C-9B72-41BB51A3211\(rawValue)")!
+    }
+    func owns(_ raw:String?) -> Bool {
+        guard let host=raw?.lowercased() else {return false}
+        if host == domain {return true}
+        if domain.hasPrefix("www.") {return host == String(domain.dropFirst(4))}
+        return host == "www."+domain
     }
     func isFileURL(_ u:URL) -> Bool {
         if u.scheme=="blob" {return u.absoluteString.hasPrefix("blob:https://"+domain+"/")}
@@ -21,7 +79,7 @@ enum Service: Int, CaseIterable {
             u.port==nil || u.port==443 else{return false}
         if host==domain {return true}
         switch self {
-        case .gena:return false
+        case .site,.gena:return false
         case .claude:return host=="claudeusercontent.com" || host.hasSuffix(".claudeusercontent.com")
         case .chatGPT,.codex:return host=="files.oaiusercontent.com" || host.hasSuffix(".oaiusercontent.com")
         case .grok:return host=="assets.grok.com" || host=="assets.x.ai"
@@ -47,7 +105,7 @@ enum Service: Int, CaseIterable {
         // Reserved, in-memory fixture origins. No network load.
         if ["identity.mandoo.invalid","other.mandoo.invalid"].contains(host) {return .authentication}
         #endif
-        if host == domain || host == "www."+domain {
+        if owns(host) {
             let path = (url.path.removingPercentEncoding ?? url.path).lowercased()
             let first = path.split(separator:"/").first.map(String.init) ?? ""
             if ["login","logout","signin","signup","auth","oauth","auth0","verify","account","accounts","cdn-cgi"].contains(first) || path.hasPrefix("/api/auth") {return .authentication}
@@ -63,6 +121,8 @@ enum Service: Int, CaseIterable {
         let common: Set<String>=["accounts.google.com","accounts.youtube.com","accounts.google.co.kr","appleid.apple.com","account.apple.com","login.microsoftonline.com","login.live.com","login.microsoft.com","challenges.cloudflare.com"]
         if common.contains(host) {return .authentication}
         switch self {
+        case .site:
+            if isPreset && rawValue==6 && host=="auth.perplexity.ai" {return .authentication}
         case .gena:
             if ["auth.gena.kr","accounts.gena.kr","login.gena.kr","auth.genon.ai","accounts.genon.ai"].contains(host) {return .authentication}
         case .claude:
@@ -99,13 +159,13 @@ enum LoginMode:String,CaseIterable {
     static let setting="loginProfile"
     var label:String {
         switch self {
-        case .shared:return "모든 탭 공유 (ChatGPT)"
+        case .shared:return "기본 탭 공유 (ChatGPT)"
         case .separateGenA:return "GenA만 분리"
         case .isolated:return "서비스별 분리"
         }
     }
     func owner(_ service:Service)->Service {
-        if self == .isolated || (self == .separateGenA && service == .gena) {return service}
+        if service.isCustom || self == .isolated || (self == .separateGenA && service == .gena) {return service}
         return .chatGPT
     }
 }
@@ -117,6 +177,9 @@ final class LoginProfiles {
     init(mode:LoginMode,ephemeral:Bool){
         self.mode=mode
         self.ephemeral=ephemeral
+    }
+    func detach(_ service:Service) {
+        if service.isCustom {stores[service]=nil}
     }
     func store(for service:Service)->WKWebsiteDataStore{
         let owner=mode.owner(service)

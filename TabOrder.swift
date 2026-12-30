@@ -9,15 +9,20 @@ struct TabOrder: Equatable {
     init(order:[Service]=Service.allCases, showing:[Service]=Service.allCases) {
         var seen=Set<Service>()
         all=(order + Service.allCases).filter{seen.insert($0).inserted}
-        visible=showing.isEmpty ? Set(all):Set(showing)
+        let selected=Set(showing)
+        let shown=all.filter{selected.contains($0)}
+        visible=Set((shown.isEmpty ? Array(all.prefix(6)):shown).prefix(Service.maxVisible))
     }
     init(defaults:UserDefaults){
-        let stored=(defaults.array(forKey:"enabledServices") as? [Int])?.compactMap(Service.init(rawValue:)) ?? []
-        let all=(defaults.array(forKey:"serviceOrder") as? [Int])?.compactMap(Service.init(rawValue:)) ?? Service.allCases
-        self.init(order:all,showing:stored)
-        if !defaults.bool(forKey:"offeredGenA"){visible.insert(.gena)}
+        let catalog=Service.catalog(Website.load(defaults))
+        let index=Dictionary(uniqueKeysWithValues:catalog.map{($0.rawValue,$0)})
+        let stored=(defaults.array(forKey:"enabledServices") as? [Int])?.compactMap{index[$0]} ?? []
+        let order=(defaults.array(forKey:"serviceOrder") as? [Int])?.compactMap{index[$0]} ?? []
+        self.init(order:order+catalog,showing:stored.isEmpty ? Service.allCases:stored)
+        if !defaults.bool(forKey:"offeredGenA") && visible.count < Service.maxVisible {visible.insert(.gena)}
     }
     func save(_ defaults:UserDefaults){
+        Website.save(all.filter(\.isCustom).compactMap(\.website),to:defaults)
         defaults.set(all.map{$0.rawValue},forKey:"serviceOrder")
         defaults.set(shown.map{$0.rawValue},forKey:"enabledServices")
         defaults.set(true,forKey:"offeredGenA")
@@ -56,8 +61,8 @@ extension Mandoo {
         let clear={ [weak self] in self?.insertionLine.isHidden=true }
         guard !isSheetOpen,!pendingDraft,let old=enabled.firstIndex(of:s),x.isFinite,
               let first=enabled.first,let last=enabled.last else{clear();return}
-        let firstFrame=tabs[first.rawValue].frame
-        let lastFrame=tabs[last.rawValue].frame
+        let firstFrame=tabButton(first).frame
+        let lastFrame=tabButton(last).frame
         guard x>=firstFrame.minX-7,x<=lastFrame.maxX+19 else{clear();return}
         let slot=firstFrame.width+2
         let to=min(enabled.count-1,max(0,Int(floor((x-firstFrame.minX+1)/slot))))
@@ -65,7 +70,7 @@ extension Mandoo {
         if finished {
             clear();moveTab(s,to:to)
         }else{
-            let dest=tabs[enabled[to].rawValue].frame
+            let dest=tabButton(enabled[to]).frame
             let mark=old<to ? dest.maxX+1:dest.minX-1
             insertionLine.frame=NSRect(x:mark-1.5,y:dest.minY+3,width:3,height:dest.height-6)
             insertionLine.isHidden=false
@@ -89,6 +94,11 @@ extension Mandoo {
     func unhide(){
         guard !isSheetOpen,!pendingDraft,let prior=hiddenHistory.popLast() else{return}
         let vis=Set(enabled).union(prior.shown)
+        guard vis.count<=Service.maxVisible else {
+            hiddenHistory.append(prior)
+            flash("한 번에 9개까지 표시할 수 있습니다. 탭 관리에서 선택하세요.")
+            return
+        }
         let toShow=tabOrder.all.filter(vis.contains)
         let bringBack=prior.shown.contains(selected) && !enabled.contains(prior.selected)
         if bringBack {selected=prior.selected}
@@ -110,14 +120,14 @@ extension Mandoo {
         menu.addItem(.separator())
         action("이 탭 숨기기",3,enabled.count>1)
         action("이 탭만 표시",4,enabled.count>1)
-        action("모든 탭 표시",5,enabled.count<Service.allCases.count)
+        if tabOrder.all.count<=Service.maxVisible {action("모든 탭 표시",5,enabled.count<tabOrder.all.count)}
         if !hiddenHistory.isEmpty {action("방금 숨긴 탭 복원",6,true,"t")}
         menu.addItem(.separator())
         action("탭 관리…",7,true,"s")
         return menu
     }
     @objc func tabCommand(_ sender:NSMenuItem){
-        guard let id=sender.representedObject as? NSNumber,let s=Service(rawValue:id.intValue),
+        guard let id=sender.representedObject as? NSNumber,let s=tabOrder.all.first(where:{$0.rawValue==id.intValue}),
               enabled.contains(s),!isSheetOpen,!pendingDraft else{return}
         switch sender.tag {
         case 1:stepTab(s,-1)

@@ -3,7 +3,12 @@ import WebKit
 
 final class Mandoo:NSObject,NSApplicationDelegate,NSWindowDelegate {
     let panel=MandooWindow(contentRect:NSRect(x:0,y:0,width:576,height:716),styleMask:[.titled,.fullSizeContentView,.resizable,.closable],backing:.buffered,defer:false)
-    let root=PaintView()
+    let root=WorkspaceView()
+    var barPinned=false
+    var barRevealed=false
+    var barMenuOpen=false
+    var barDismiss:DispatchWorkItem?
+    var bottomEdge:PaintView?
     let head=GrabBar()
     let backdrop=NSVisualEffectView()
     // Never composite a translucent separator straight onto a clear panel.
@@ -105,8 +110,9 @@ final class Mandoo:NSObject,NSApplicationDelegate,NSWindowDelegate {
             defaults.set(profiles.mode.rawValue,forKey:LoginMode.setting)
             tabOrder=TabOrder(defaults:defaults)
             tabOrder.save(defaults)
-            selected=Service(rawValue:defaults.integer(forKey:"lastService")) ?? .chatGPT
+            selected=tabOrder.all.first{$0.rawValue==defaults.integer(forKey:"lastService")} ?? .chatGPT
             if !enabled.contains(selected) {selected=enabled[0]}
+            barPinned=defaults.bool(forKey:"alwaysShowActions")
             pinned=defaults.bool(forKey:"pinned")
             labeledTabs=defaults.bool(forKey:"labeledTabs")
             translucentHeader = !defaults.bool(forKey:"opaqueHeader")
@@ -147,7 +153,7 @@ final class Mandoo:NSObject,NSApplicationDelegate,NSWindowDelegate {
     }
     func windowShouldClose(_ sender:NSWindow)->Bool{hide();return false}
     func windowDidMove(_ n:Notification){if !modifying && panel.isVisible && !panel.inLiveResize {rememberSoon()}}
-    func windowDidEndLiveResize(_ n:Notification){saveFrame()}
+    func windowDidEndLiveResize(_ n:Notification){saveFrame();checkEdgePointer()}
     func windowDidResize(_ n:Notification){arrange()}
     var rememberTask:DispatchWorkItem?
     func rememberSoon(){
@@ -222,10 +228,7 @@ final class Mandoo:NSObject,NSApplicationDelegate,NSWindowDelegate {
         strip.review={[weak self] in self?.requestSend()}
         strip.close.invoke={[weak self] in self?.toggleDraft()}
         strip.apply.invoke={[weak self] in self?.distribute()}
-        for s in Service.allCases {
-            let b=MandooButton(s.symbol,title:s.name,help:"\(s.name)   ⌘\(s.rawValue+1)") {[weak self] in self?.select(s)}
-            b.provider=s;b.tone=Theme.accent;connectTab(b,s);tabs.append(b);head.addSubview(b)
-        }
+        syncTabButtons()
         choose.invoke={[weak self] in self?.pickServices()}
         head.addSubview(choose)
         insertionLine.wantsLayer=true;insertionLine.layer?.cornerRadius=1.5
@@ -245,12 +248,29 @@ final class Mandoo:NSObject,NSApplicationDelegate,NSWindowDelegate {
         shortcut.alignment = .right;shortcut.textColor = .secondaryLabelColor
         shortcut.font = .systemFont(ofSize:11,weight:.medium)
         notice.font = .systemFont(ofSize:11,weight:.medium)
+        attachEdgeTracking()
         restoreFrame()
+    }
+    func tabButton(_ s:Service)->MandooButton {
+        // Storage order is independent of the visible drag position and persistent site ID.
+        if let existing=tabs.first(where:{$0.provider==s}) {return existing}
+        let b=MandooButton(s.symbol,title:s.name,help:s.name){[weak self] in self?.select(s)}
+        b.provider=s;b.tone=Theme.accent;connectTab(b,s)
+        tabs.append(b);head.addSubview(b)
+        return b
+    }
+    func syncTabButtons(){
+        let existing=Set(tabOrder.all)
+        tabs.removeAll{button in
+            guard let s=button.provider,existing.contains(s) else{button.removeFromSuperview();return true}
+            return false
+        }
+        for s in tabOrder.all {_=tabButton(s)}
     }
     func fit(_ source:NSRect,on s:NSRect){
         modifying=true;defer{modifying=false}
         var f=source
-        let minW:CGFloat = [0,474,720,990,760,1030,1030][list.count]
+        let minW:CGFloat = [0,474,720,990,760,1030,1030,1030,1030,1030][min(list.count,Service.maxVisible)]
         panel.minSize=NSSize(width:min(minW,s.width),height:min(s.height,compact ? quickHeight:(list.count>3 ? 650:430)))
         panel.maxSize=NSSize(width:6000,height:compact ? quickHeight:4400)
         f.size.width=min(s.width,max(panel.minSize.width,f.width))
@@ -261,7 +281,7 @@ final class Mandoo:NSObject,NSApplicationDelegate,NSWindowDelegate {
     }
     func restoreFrame(){
         let s=panel.screen?.visibleFrame.insetBy(dx:7,dy:7) ?? safeArea
-        let w=min(s.width,[0,650,1080,1510,1230,1630,1700][list.count])
+        let w=min(s.width,[0,650,1080,1510,1230,1630,1700,1700,1700,1700][min(list.count,Service.maxVisible)])
         let h=min(s.height,layout == .single ? 708:(list.count>3 ? 960:840))
         var rect=NSRect(x:s.midX-w/2,y:s.midY-h/2,width:w,height:h)
         if !testing,let str=defaults.string(forKey:frameKey) {
@@ -274,13 +294,12 @@ final class Mandoo:NSObject,NSApplicationDelegate,NSWindowDelegate {
         guard head.superview != nil else{return}
         let w=root.bounds.width,h=root.bounds.height
         guard w>350,h>140 else{return}
-        let top=headerHeight, foot:CGFloat=43, extra:CGFloat=strip.isHidden ? 0:160
+        let top=headerHeight, foot=bottomInset, extra:CGFloat=strip.isHidden ? 0:160
         head.frame=NSRect(x:0,y:h-top,width:w,height:top)
         backdrop.frame=head.frame
         contentBase.frame=NSRect(x:0,y:0,width:w,height:head.frame.minY)
-        bottom.frame=NSRect(x:0,y:0,width:w,height:foot)
         divider.frame=NSRect(x:0,y:head.frame.minY-1,width:w,height:1)
-        strip.frame=NSRect(x:0,y:foot,width:w,height:compact ? max(0,divider.frame.minY-foot):160)
+        positionActions()
         newButton.frame=NSRect(x:8,y:6,width:100,height:31)
         compare.frame=NSRect(x:110,y:6,width:111,height:31)
         draftButton.frame=NSRect(x:222,y:6,width:126,height:31)
@@ -290,20 +309,19 @@ final class Mandoo:NSObject,NSApplicationDelegate,NSWindowDelegate {
         shortcut.frame=NSRect(x:w-185,y:12,width:98,height:17)
         notice.isHidden=w<720
         notice.frame=NSRect(x:358,y:12,width:max(0,w-550),height:17)
-        let toastW=min(w-32,max(120,toastText.intrinsicContentSize.width+32))
-        toast.frame=NSRect(x:floor((w-toastW)/2),y:compact ? 44:foot+extra+10,width:toastW,height:32)
-        toastText.frame=NSRect(x:9,y:7,width:toastW-18,height:18)
-        let slot=labeledTabs ? floor(min(138,(w-181)/CGFloat(enabled.count))) :
-            floor(min(34,(w/2-60)/CGFloat(enabled.count)))
+        let nTabs=CGFloat(enabled.count)
+        let slot=labeledTabs ? floor(min(138,(w-181)/nTabs)) :
+            floor(min(34,max(w/2-60,min(w-178,nTabs*30))/nTabs))
         let buttonH:CGFloat=labeledTabs ? 48:28
         var x:CGFloat=labeledTabs ? 9:7
         for service in tabOrder.all {
-            let b=tabs[service.rawValue]
+            let b=tabButton(service)
             b.isHidden = !enabled.contains(service)
             guard let index=enabled.firstIndex(of:service) else {b.indexKey=nil;continue}
-            b.minimalTab = !labeledTabs
+            b.minimalTab = !labeledTabs || slot<49
             b.indexKey=index+1
             b.toolTip="\(service.name)   ⌘\(index+1)\n드래그로 탭 순서 변경, 우클릭으로 관리"
+            if service.isCustom { b.toolTip=service.name+"   ⌘"+String(index+1)+"\n"+service.domain+"   직접 입력" }
             b.setAccessibilityLabel("\(service.name)   ⌘\(index+1)")
             b.frame=NSRect(x:x,y:(top-buttonH)/2,width:slot-2,height:buttonH);x+=slot
         }
@@ -312,13 +330,14 @@ final class Mandoo:NSObject,NSApplicationDelegate,NSWindowDelegate {
         dismiss.frame=NSRect(x:w-35,y:(top-28)/2,width:28,height:28)
         let begin=choose.frame.maxX+1
         grip.frame=NSRect(x:begin,y:0,width:max(0,pin.frame.minX-begin),height:top)
-        grip.centerPosition=labeledTabs && w/2 < begin+30 ? grip.bounds.midX:w/2-begin
+        grip.centerPosition=w/2 < begin+30 ? grip.bounds.midX:w/2-begin
         grip.needsDisplay=true
         webArea.isHidden=compact
         webArea.frame=NSRect(x:0,y:foot+extra,width:w,height:max(0,divider.frame.minY-foot-extra))
         if compact{return}
         let count=list.count
-        let cols=(count==4 && w<1690) ? 2 : (count>=5 && w<CGFloat(count)*410) ? 3 : count
+        let cols=count==4 && w<1690 ? 2 :
+            (count>=7 && w>=1536 && count<=8 ? 4 : (count>=5 && w<CGFloat(count)*410 ? 3 : count))
         let rows=(count+cols-1)/cols
         let rowH=(webArea.bounds.height+1)/CGFloat(rows)
         for (i,s) in list.enumerated(){
@@ -335,6 +354,7 @@ final class Mandoo:NSObject,NSApplicationDelegate,NSWindowDelegate {
     }
     @objc func showHelp(){
         if shortcutList.isShown {shortcutList.performClose(nil);return}
+        if !barShown {showActions(true)}
         let card=ShortcutCard();card.services=enabled;card.hotKey=hotKey.shortcutLabel
         shortcutList.contentViewController=card;shortcutList.behavior = .transient
         shortcutList.show(relativeTo:shortcuts.bounds,of:shortcuts,preferredEdge:.maxY)
@@ -344,16 +364,29 @@ final class Mandoo:NSObject,NSApplicationDelegate,NSWindowDelegate {
         if picker.isShown {picker.performClose(nil);return}
         let controller=ServicePicker(enabled,order:tabOrder.all,current:selected)
         controller.apply={ [weak self] services,kind,order in
-            self?.picker.performClose(nil);self?.configure(services,kind,order:order)
+            guard let self else{return}
+            picker.performClose(nil)
+            let dropped=tabOrder.all.filter{$0.isCustom && !order.contains($0)}
+            let save={ [weak self] in self?.configure(services,kind,order:order) }
+            if dropped.isEmpty {save();return}
+            if dropped.contains(where:{self.panes[$0]?.authPanel != nil || self.panes[$0]?.downloads.isEmpty==false}) {
+                flash("로그인과 다운로드가 끝난 후 삭제하세요");return
+            }
+            let names=dropped.map{$0.name}.joined(separator:", ")
+            confirm("등록한 사이트를 삭제할까요?",names+" 탭이 닫히며 미전송 입력은 사라집니다. 계정과 Mac에 저장된 웹 데이터는 지우지 않습니다.","삭제"){save()}
         }
         picker.contentViewController=controller;picker.behavior = .transient
         picker.show(relativeTo:choose.bounds,of:choose,preferredEdge:.minY)
     }
     func configure(_ values:[Service],_ type:Presentation,order:[Service]?=nil,recordHide:Bool=true) {
         guard !values.isEmpty,!isSheetOpen,!pendingDraft else{return}
+        guard Set(values).count<=Service.maxVisible else {flash("한 번에 최대 9개를 표시합니다");return}
         let target=TabOrder(order:order ?? tabOrder.all,showing:values)
+        guard Set(values)==target.visible else{return}
+        let deleted=tabOrder.all.filter{!target.all.contains($0)}
+        let newlyAdded=target.shown.first{!tabOrder.all.contains($0) && $0.isCustom}
         let kind:Presentation=target.shown.count>1 ? type:.single
-        let removing=enabled.filter{!target.visible.contains($0)}
+        let removing=enabled.filter{!target.visible.contains($0) && !deleted.contains($0)}
         if !removing.isEmpty && recordHide {
             hiddenHistory.append((enabled,selected,layout))
             if hiddenHistory.count>12 {hiddenHistory.removeFirst()}
@@ -362,8 +395,14 @@ final class Mandoo:NSObject,NSApplicationDelegate,NSWindowDelegate {
         let oldKey=frameKey
         if compact && kind != layout {smallToggle()}
         saveFrame()
-        selected=tabOrder.neighbor(for:selected,after:target.shown)
+        for s in deleted {
+            panes.removeValue(forKey:s)?.releaseResources()
+            profiles.detach(s)
+            hiddenHistory.removeAll{$0.shown.contains(s)}
+        }
+        selected=newlyAdded ?? tabOrder.neighbor(for:selected,after:target.shown)
         tabOrder=target
+        syncTabButtons()
         layout=kind
         hiddenHistory.removeAll{Set($0.shown).isSubset(of:target.visible)}
         persistTabs()
@@ -398,11 +437,11 @@ final class Mandoo:NSObject,NSApplicationDelegate,NSWindowDelegate {
         guard let key=item.representedObject as? String,let mode=LoginMode(rawValue:key),
               mode != profiles.mode,!isSheetOpen else{return}
         guard canSwitchProfile else {flash("로그인과 다운로드, 전송을 마친 뒤 변경하세요");return}
-        let affected=Service.allCases.filter{mode.owner($0) != profiles.mode.owner($0) && panes[$0] != nil}
+        let affected=tabOrder.all.filter{mode.owner($0) != profiles.mode.owner($0) && panes[$0] != nil}
         let intro:String
         switch mode {
-        case .shared:intro="모든 탭에서 기존 ChatGPT 탭의 웹 프로필을 사용합니다."
-        case .separateGenA:intro="GenA만 기존 개별 프로필을 사용합니다. 나머지는 ChatGPT 프로필을 공유합니다."
+        case .shared:intro="제공된 탭은 기존 ChatGPT 프로필을 공유합니다. 직접 등록한 사이트는 항상 개별 프로필을 씁니다."
+        case .separateGenA:intro="GenA만 기존 개별 프로필을 사용합니다. 나머지 기본 탭은 ChatGPT 프로필을 공유합니다. 직접 추가한 사이트는 항상 분리됩니다."
         case .isolated:intro="각 서비스에서 원래 개별 프로필을 사용합니다."
         }
         let change=affected.isEmpty ? "" : "\n\n다시 열리는 탭은 "+affected.map{$0.name}.joined(separator:", ")+"입니다. 전송하지 않은 입력은 사라질 수 있습니다."
@@ -415,7 +454,7 @@ final class Mandoo:NSObject,NSApplicationDelegate,NSWindowDelegate {
         let previous=profiles.mode
         profiles.mode=mode
         if !testing {defaults.set(mode.rawValue,forKey:LoginMode.setting)}
-        for s in Service.allCases where mode.owner(s) != previous.owner(s) {
+        for s in tabOrder.all where mode.owner(s) != previous.owner(s) {
             if let p=panes.removeValue(forKey:s) {p.releaseResources()}
         }
         // A draft aimed at one profile must not silently apply to another account.
@@ -449,8 +488,8 @@ final class Mandoo:NSObject,NSApplicationDelegate,NSWindowDelegate {
         if p.authPanel==nil {p.focusInput()}
     }
     func refresh(){
-        for s in Service.allCases {
-            let tab=tabs[s.rawValue]
+        for s in tabOrder.all {
+            let tab=tabButton(s)
             tab.isChosen=s==selected
             tab.setAccessibilityValue(s==selected ? "선택됨":"")
             if let p=panes[s]{p.active=s==selected;p.update()}
@@ -481,7 +520,11 @@ final class Mandoo:NSObject,NSApplicationDelegate,NSWindowDelegate {
         delay=block;DispatchQueue.main.asyncAfter(deadline:.now()+4.5,execute:block)
     }
     func track(_ e:NSEvent){
-        if e.type == .leftMouseDown || e.type == .rightMouseDown {
+        if e.type == .mouseMoved {
+            handlePointer(root.convert(e.locationInWindow,from:nil))
+        } else if e.type == .leftMouseDown || e.type == .rightMouseDown {
+            // The action bar floats above a WebPane. Only the view hit by the click may take focus.
+            guard let hit=root.hitTest(e.locationInWindow), hit.isDescendant(of:webArea) else{return}
             for (s,p) in panes where p.superview != nil && p.bounds.contains(p.convert(e.locationInWindow,from:nil)) {
                 p.used=true
                 if selected != s {selected=s;refresh();saveChoice()}
@@ -551,11 +594,13 @@ final class Mandoo:NSObject,NSApplicationDelegate,NSWindowDelegate {
         if let popup=list.compactMap({panes[$0]?.authPanel}).first {popup.makeKeyAndOrderFront(nil)}
         else if compact {panel.makeFirstResponder(strip.entry)}
         else {focusWeb()}
+        checkEdgePointer()
     }
     @objc func hide(){
         guard !isSheetOpen else{return}
         saveFrame()
         showNumbers(false);grip.hint=""
+        showActions(false)
         if picker.isShown {picker.performClose(nil)}
         if shortcutList.isShown {shortcutList.performClose(nil)}
         let previous=NSApp.isActive
@@ -589,11 +634,11 @@ final class Mandoo:NSObject,NSApplicationDelegate,NSWindowDelegate {
         let text=strip.entry.string
         guard !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else{flash("질문을 먼저 입력해 주세요");return}
         if compact {smallToggle()}
-        let targets=strip.targets.filter{$0 != .codex}
+        let targets=strip.targets.filter{$0.canSend}
         guard !targets.isEmpty else {flash("전송할 채팅 서비스를 선택하세요");return}
         let names=targets.map{$0.name}.joined(separator:", ")
         let preview=String(text.prefix(180))+(text.count>180 ? "…":"")
-        let extra=strip.targets.contains(.codex) ? " Codex는 자동 전송에서 제외됩니다.":""
+        let extra=strip.targets.contains{!$0.canSend} ? " 초안 전용 서비스는 전송하지 않습니다.":""
         let prompt=NSAlert()
         prompt.messageText="\(names)에 보낼까요?"
         prompt.informativeText="현재 열린 대화의 빈 입력란에만 보냅니다."+extra+"\n\n"+preview
@@ -601,7 +646,7 @@ final class Mandoo:NSObject,NSApplicationDelegate,NSWindowDelegate {
         prompt.addButton(withTitle:"취소")
         prompt.beginSheetModal(for:panel){[weak self] answer in
             guard let self,answer == .alertFirstButtonReturn,present,!strip.isHidden,
-                  strip.entry.string==text,strip.targets.filter({$0 != .codex})==targets else{return}
+                  strip.entry.string==text,strip.targets.filter({$0.canSend})==targets else{return}
             self.dispatchQuestion(send:true)
         }
     }
@@ -611,7 +656,7 @@ final class Mandoo:NSObject,NSApplicationDelegate,NSWindowDelegate {
         let text=strip.entry.string
         guard !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else{flash("질문을 먼저 입력해 주세요");return}
         if compact{smallToggle()}
-        let targets=strip.targets.filter{list.contains($0) && (!send || $0 != .codex)}
+        let targets=strip.targets.filter{list.contains($0) && (send ? $0.canSend : $0.canDraft)}
         guard !targets.isEmpty else{flash("대상을 선택하세요");return}
         pendingDraft=true;strip.busy=true
         let op=UUID();operation=op
@@ -625,7 +670,7 @@ final class Mandoo:NSObject,NSApplicationDelegate,NSWindowDelegate {
             let success=targets.filter{ results[$0] == (send ? "clicked":"filled") }
             let summary=targets.map{$0.name+" "+(captions[results[$0] ?? "unknown"] ?? "입력 확인")}.joined(separator:", ")
             for s in targets {
-                let button=self.strip.toggles[s.rawValue]
+                guard let button=self.strip.toggles.first(where:{$0.provider==s}) else{continue}
                 button.result=results[s] ?? "unknown"
                 button.toolTip=s.name+"  "+(captions[results[s] ?? "unknown"] ?? "확인 필요")
             }
@@ -684,7 +729,7 @@ final class Mandoo:NSObject,NSApplicationDelegate,NSWindowDelegate {
     enum Action:Int {
         case show,create,compare,solo,choose,compose,pin,collapse
         case reload,back,forward,zoomIn,zoomOut,zoomDefault,power,release,reset,reconnect,quit
-        case first,second,third,fourth,fifth,sixth,help,unhide,labels,headerOpacity
+        case first,second,third,fourth,fifth,sixth,seventh,eighth,ninth,help,unhide,labels,headerOpacity,barPin
     }
     @objc func runItem(_ sender:NSMenuItem){
         guard let act=Action(rawValue:sender.tag) else{return}
@@ -700,7 +745,8 @@ final class Mandoo:NSObject,NSApplicationDelegate,NSWindowDelegate {
         case .unhide:unhide()
         case .labels:toggleLabels()
         case .headerOpacity:toggleHeaderOpacity()
-        case .first,.second,.third,.fourth,.fifth,.sixth:
+        case .barPin:toggleBarPin()
+        case .first,.second,.third,.fourth,.fifth,.sixth,.seventh,.eighth,.ninth:
             let index=a.rawValue-Action.first.rawValue
             if enabled.indices.contains(index){select(enabled[index])}
         case .compare:setLayout(.comparison)
@@ -737,7 +783,7 @@ final class Mandoo:NSObject,NSApplicationDelegate,NSWindowDelegate {
         // Korean IMEs can return Hangul jamo with Cmd held. Respect Latin layouts otherwise.
         let physical:[UInt16:String]=[1:"s",2:"d",12:"q",13:"w",14:"e",15:"r",17:"t",31:"o",35:"p",45:"n",46:"m"]
         let key=literal.unicodeScalars.contains(where:{$0.value>127}) ? physical[e.keyCode] ?? literal : literal
-        let command:[String:Action]=["1":.first,"2":.second,"3":.third,"4":.fourth,"5":.fifth,"6":.sixth,"/":.help,"n":.create,"w":.show,"r":.reload,"q":.quit,"[":.back,"]":.forward,"=":.zoomIn,"-":.zoomOut,"0":.zoomDefault]
+        let command:[String:Action]=["1":.first,"2":.second,"3":.third,"4":.fourth,"5":.fifth,"6":.sixth,"7":.seventh,"8":.eighth,"9":.ninth,"/":.help,"n":.create,"w":.show,"r":.reload,"q":.quit,"[":.back,"]":.forward,"=":.zoomIn,"-":.zoomOut,"0":.zoomDefault]
         let shifted:[String:Action]=["t":.unhide,"s":.choose,"p":.pin,"e":.compose,"m":.collapse,"+":.zoomIn]
         if flags == [.command,.shift],key=="d" {if !e.isARepeat {switchView()};return true}
         if flags.isEmpty && e.keyCode==53 && !strip.isHidden && panel.firstResponder===strip.entry && !strip.entry.hasMarkedText(){toggleDraft();return true}
@@ -746,8 +792,8 @@ final class Mandoo:NSObject,NSApplicationDelegate,NSWindowDelegate {
             return strip.entry.handle(e)
         }
         if flags == .option && !strip.isHidden && panel.firstResponder===strip.entry && !strip.entry.hasMarkedText(),
-           let index=[18,19,20,21,23,22].firstIndex(of:Int(e.keyCode)),strip.recipients.indices.contains(index) {
-            if !e.isARepeat {strip.toggle(strip.recipients[index])}
+           let index=[18,19,20,21,23,22,26,28,25].firstIndex(of:Int(e.keyCode)),list.indices.contains(index) {
+            if !e.isARepeat {strip.toggle(list[index])}
             return true
         }
         if flags == [.command,.control,.shift] && (e.keyCode==123 || e.keyCode==124) {
@@ -799,6 +845,7 @@ final class Mandoo:NSObject,NSApplicationDelegate,NSWindowDelegate {
         add(m,"탭 관리…",.choose,"s",shift:true)
         add(m,"탭 이름과 단축키 항상 표시",.labels,checked:labeledTabs)
         add(m,"상단 바 반투명 효과",.headerOpacity,checked:translucentHeader)
+        add(m,"하단 도구 막대 항상 표시",.barPin,checked:barPinned)
         if !hiddenHistory.isEmpty {add(m,"방금 숨긴 탭 복원",.unhide,"t",shift:true)}
         add(m,"선택한 서비스 나란히 보기",.compare,"d",shift:true,checked:layout == .comparison)
         add(m,"한 서비스만 보기",.solo,checked:layout == .single)
@@ -818,7 +865,10 @@ final class Mandoo:NSObject,NSApplicationDelegate,NSWindowDelegate {
         add(m,"단축키 보기",.help,"/")
         if hotKey.shortcutLabel != "⌃⌥⌘Space" {add(m,"단축키 다시 연결",.reconnect)}
         m.addItem(.separator());add(m,"Mandoo Chat 종료",.quit,"q")
+        barMenuOpen=true
         m.popUp(positioning:nil,at:NSPoint(x:0,y:sender.bounds.height),in:sender)
+        barMenuOpen=false
+        if present {checkEdgePointer()}
     }
 }
 let application=NSApplication.shared

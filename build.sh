@@ -26,7 +26,7 @@ for mark in chatgpt grok gemini claude codex gena; do
     cp "Logos/$mark.png" "$bundle/Resources/Logos/"
   fi
 done
-/usr/bin/xcrun swiftc "${flags[@]}" main.swift Service.swift WebPane.swift UI.swift HotKey.swift TabOrder.swift TabDrag.swift -o "$bundle/MacOS/MandooChat"
+/usr/bin/xcrun swiftc "${flags[@]}" main.swift Service.swift Website.swift SitePicker.swift WebPane.swift UI.swift BottomBar.swift HotKey.swift TabOrder.swift TabDrag.swift -o "$bundle/MacOS/MandooChat"
 if [[ "$name" == "Mandoo Chat" ]]; then
   /usr/bin/swift -module-cache-path "$cache" Icon.swift "$bundle/Resources/MandooChat.icns"
 fi

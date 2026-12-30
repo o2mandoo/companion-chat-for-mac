@@ -56,3 +56,7 @@ The interface is currently in Korean. Provider sign-in restrictions or page chan
 ```
 
 Use a logged-in macOS desktop session. The test app uses invisible windows, temporary WebKit profiles and local fixtures for send tests. Passing `--live` additionally checks public site loading. It does not test paid accounts or submit questions to live services.
+
+## License
+
+Mandoo's source code is available under the [MIT License](LICENSE). Third-party trademarks, websites and optional local artwork belong to their respective owners.

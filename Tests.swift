@@ -1,0 +1,613 @@
+import AppKit
+import WebKit
+import Darwin
+
+@MainActor func runChecks(_ app:Mandoo) {
+    Task { @MainActor in
+        var failures=0, count=0
+        @MainActor func snapshot(_ name:String) {
+            guard let folder=ProcessInfo.processInfo.environment["MANDOO_TEST_IMAGES"] else{return}
+            let v=app.root
+            v.layoutSubtreeIfNeeded()
+            if let image=v.bitmapImageRepForCachingDisplay(in:v.bounds) {
+                v.cacheDisplay(in:v.bounds,to:image)
+                try? image.representation(using:.png,properties:[:])?.write(to:URL(fileURLWithPath:folder).appendingPathComponent(name+".png"))
+            }
+        }
+        @MainActor func check(_ value:Bool,_ label:String){
+            count+=1
+            print(value ? "PASS":"FAIL",label)
+            if !value {failures+=1}
+            fflush(stdout)
+        }
+        @MainActor func wait(_ ms:Int) async { try? await Task.sleep(nanoseconds:UInt64(ms)*1000000) }
+        @MainActor func until(_ ms:Int=4000,_ f:()->Bool) async -> Bool {
+            for _ in 0..<(ms/100) {if f(){return true};await wait(100)}
+            return f()
+        }
+        @MainActor func inspect(_ p:WebPane,_ s:String) async -> String{
+            do{return String(describing:try await p.web.evaluateJavaScript(s) ?? "nil")}catch{return "error"}
+        }
+        @MainActor func fixture(_ service:Service,_ content:String) async {
+            let p=app.pane(service)
+            let page="""
+            <!doctype html><meta charset="utf-8"><style>body{font:14px system-ui;padding:24px;background:#f3f6fa}
+            [contenteditable],textarea{font:inherit;width:90%;min-height:58px;border:1px solid gray;background:white}</style>
+            <h1>\(service.name)</h1><p>Local test</p>\(content)
+            <script>let sends=0;document.addEventListener('submit',e=>{e.preventDefault();sends++})</script>
+            """
+            p.web.loadHTMLString(page,baseURL:service.home)
+            await wait(120)
+            _=await until(6000){!p.web.isLoading && p.web.url?.host==service.domain}
+            await wait(270)
+        }
+        @MainActor func footprintMB() -> Int {
+            var info=task_vm_info_data_t()
+            var size=mach_msg_type_number_t(MemoryLayout.size(ofValue:info)/4)
+            let length=Int(size)
+            let err=withUnsafeMutablePointer(to:&info) {
+                $0.withMemoryRebound(to:integer_t.self,capacity:length){p in task_info(mach_task_self_,task_flavor_t(TASK_VM_INFO),p,&size)}
+            }
+            return err==KERN_SUCCESS ? Int(info.phys_footprint/1048576) : -1
+        }
+        // Render the same views against two different root backings and sample
+        // device pixels inside each seam. Only the toolbar may blend through.
+        @MainActor func verifySeam(_ title:String, at points:[NSPoint]) {
+            let v=app.root, saved=v.fill
+            defer {v.fill=saved;v.needsDisplay=true;v.displayIfNeeded()}
+            @MainActor func measure(_ color:NSColor)->[[UInt8]]{
+                v.fill=color;v.needsDisplay=true;v.layoutSubtreeIfNeeded();v.displayIfNeeded()
+                guard let b=v.bitmapImageRepForCachingDisplay(in:v.bounds) else{return []}
+                v.cacheDisplay(in:v.bounds,to:b)
+                let sx=CGFloat(b.pixelsWide)/v.bounds.width,sy=CGFloat(b.pixelsHigh)/v.bounds.height
+                return points.map{ p in
+                    let x=Int(floor(p.x*sx)),y=Int(floor((v.bounds.height-p.y)*sy))
+                    guard let color=b.colorAt(x:x,y:y)?.usingColorSpace(.sRGB) else{return []}
+                    return [color.redComponent,color.greenComponent,color.blueComponent,color.alphaComponent].map{UInt8(clamping:Int(($0*255).rounded()))}
+                }
+            }
+            let red=measure(NSColor(srgbRed:1,green:0,blue:0,alpha:1))
+            let blue=measure(NSColor(srgbRed:0,green:0,blue:1,alpha:1))
+            print("SEAM",title,red.first ?? [],blue.first ?? [])
+            check(red.count==points.count && red==blue && red.allSatisfy{$0.count==4 && $0[3]==255},title+" seams block background")
+        }
+        @MainActor func headerChecks(_ title:String) {
+            let y=app.divider.frame.midY
+            verifySeam(title,at:stride(from:CGFloat(8),to:app.root.bounds.width-8,by:CGFloat(11)).map{NSPoint(x:$0,y:y)})
+        }
+        if CommandLine.arguments.contains("--seam-only") {
+            headerChecks("single")
+            snapshot("seam")
+            fflush(stdout)
+            exit(0)
+        }
+        let canClaim=app.hotKey.connect()
+        print("macOS shortcut",app.hotKey.shortcutLabel,app.hotKey.lastStatus)
+        check(canClaim,"hotkey registration")
+        app.hotKey.unregister()
+        check(app.hotKey.selfCheck(),"Carbon handler press, repeat, release")
+        check(app.panel.alphaValue==0 && app.panel.ignoresMouseEvents && app.panel.level == .floating && !app.panel.hidesOnDeactivate,"front panel configured")
+        check(app.panel.collectionBehavior.contains([.canJoinAllSpaces,.canJoinAllApplications,.fullScreenAuxiliary]),"Spaces and full-screen flags")
+        check(app.panes.count==1 && app.selected == .chatGPT,"one lazy web view on startup")
+        check(Set(Service.allCases.map{$0.storeID}).count==6,"six retained original profile IDs")
+        for site in Service.allCases {
+            check(site.destination(site.home) == .service,"\(site.name) home")
+            check(site.destination(URL(string:"https://\(site.domain).example.org/")!) == .outside,"\(site.name) exact domain")
+            check(site.destination(URL(string:"http://\(site.domain)/")!) == .blocked,"\(site.name) HTTPS only")
+        }
+        let openAI=Service.chatGPT
+        check(openAI.destination(URL(string:"https://chatgpt.com/codex/tasks")!) == .blocked && openAI.destination(URL(string:"https://chatgpt.com/?mode=work")!) == .blocked,"block Work and Codex")
+        check(Service.gemini.startURL(from:URL(string:"https://gemini.google.com/u/2/app/test")!).path == "/u/2/app","preserve Gemini account selector")
+        check(openAI.destination(URL(string:"https://auth.openai.com/")!) == .authentication,"OpenAI auth")
+        let chat=app.pane(.chatGPT)
+        let editor="<form data-chatgpt-composer data-thread-find-composer='true'><textarea id='prompt-textarea'></textarea><button type='submit'>Send</button></form>"
+        await fixture(.chatGPT,editor)
+        print("layout",app.panel.frame,app.root.frame,app.head.frame,app.head.bounds,app.webArea.frame,chat.frame,chat.web.frame)
+        check(app.root.frame.height>365 && chat.web.frame.height>270 && app.head.frame.maxY<=app.root.frame.height,"opening layout")
+        check(app.root.hitTest(NSPoint(x:app.tabs[0].frame.midX,y:app.head.frame.midY)) === app.tabs[0],"first tab hit test")
+        check(Service.allCases.allSatisfy{Marks.art[$0] != nil || icon($0.symbol) != nil},"all six service icons resolve")
+        check(app.enabled.allSatisfy{app.tabs[$0.rawValue].indexKey == $0.rawValue + 1},"⌘1–6 labels")
+        app.fit(NSRect(x:100,y:100,width:478,height:630),on:app.safeArea)
+        snapshot("narrow")
+        headerChecks("narrow")
+        check(app.head.frame.minY==app.contentBase.frame.maxY && app.contentBase.frame.contains(app.webArea.frame),"opaque base ends below header")
+        check(app.divider.frame.minY==app.webArea.frame.maxY && app.divider.frame.maxY==app.head.frame.minY,"divider fits without gap")
+        app.toggleHeaderOpacity()
+        check(app.backdrop.isHidden && app.head.fill.alphaComponent==1,"opaque toolbar option")
+        headerChecks("opaque header")
+        app.toggleHeaderOpacity()
+        check(!app.backdrop.isHidden && app.head.fill.alphaComponent<1,"restore translucent toolbar")
+        check(app.grip.frame.width>=160 && app.head.frame.height==36,"six icons leave a wide drag surface")
+        check(app.grip.frame.contains(NSPoint(x:app.root.bounds.midX,y:18)),"center of toolbar is a drag handle")
+        check(app.root.hitTest(NSPoint(x:app.root.bounds.midX,y:app.head.frame.midY))===app.grip,"drag grip hit target")
+        check(!app.panel.isOpaque && app.backdrop.blendingMode == .behindWindow,"translucency on toolbar")
+        check(app.backdrop.frame == app.head.frame && !app.webArea.frame.intersects(app.backdrop.frame),"web content independent of backdrop")
+        app.showNumbers(true)
+        check(app.tabs.allSatisfy{$0.showNumber && $0.minimalTab},"Command reveals shortcuts")
+        snapshot("hints")
+        app.showNumbers(false)
+        app.toggleLabels()
+        check(app.head.frame.height==60 && app.grip.frame.width>=64 && app.tabs.allSatisfy{!$0.minimalTab},"optional detailed toolbar")
+        snapshot("expanded")
+        headerChecks("expanded")
+        app.toggleLabels()
+        check(app.head.frame.height==36 && app.webArea.frame.height==app.root.frame.height-80,"content gains 24 points")
+        @MainActor func moveEvent(_ f:NSEvent.ModifierFlags)->NSEvent{
+            NSEvent.mouseEvent(with:.leftMouseDown,location:NSPoint(x:160,y:120),modifierFlags:f,timestamp:0,windowNumber:app.panel.windowNumber,context:nil,eventNumber:2,clickCount:1,pressure:1)!
+        }
+        check(app.panel.isMoveGesture(moveEvent(.option)) && !app.panel.isMoveGesture(moveEvent([])) && !app.panel.isMoveGesture(moveEvent([.command,.option])),"only Option drag moves from page")
+        app.configure([.chatGPT,.grok,.gemini,.claude,.gena],.single)
+        app.fit(NSRect(x:100,y:100,width:498,height:675),on:app.safeArea)
+        app.tabs[1].hoverHint?(true)
+        check(app.grip.hint=="Grok  ⌘2","hover reveals active tab shortcut")
+        snapshot("current")
+        app.tabs[1].hoverHint?(false)
+        app.grip.hover=true;snapshot("draghandle");app.grip.hover=false
+        check(app.tabs.filter{!$0.isHidden}.allSatisfy{$0.frame.width>=26 && $0.frame.maxX<=app.choose.frame.minX},"narrow tabs clear of toolbar")
+        app.configure([.chatGPT,.grok,.gemini,.claude],.single)
+        app.fit(NSRect(x:100,y:100,width:478,height:630),on:app.safeArea)
+        snapshot("home")
+        app.panel.appearance=NSAppearance(named:.aqua);snapshot("light");headerChecks("light")
+        app.panel.appearance=nil
+        check(app.strip.isHidden && app.webArea.subviews.count==1,"solo starts without common editor")
+        check(chat.mode=="standard","ordinary ChatGPT with combined picker")
+        let controller=ServicePicker([.claude,.gemini])
+        controller.loadView()
+        check(controller.chosen == [.gemini,.claude],"service selection form")
+        app.configure([.chatGPT,.grok,.gemini],.comparison)
+        check(app.strip.isHidden,"comparison starts with independent inputs")
+        app.toggleDraft();check(!app.strip.isHidden,"separate compare input")
+        await fixture(.grok,"<main><form class='query-bar'><textarea placeholder='Ask Grok'></textarea></form></main>")
+        await fixture(.gemini,"<main><rich-textarea><div contenteditable='true'><p><br></p></div></rich-textarea></main>")
+        let gem=app.pane(.gemini),grok=app.pane(.grok)
+        snapshot("compare")
+        check(app.panes.count==3 && app.webArea.subviews.count==3 && app.list.count==3,"three comparison panes")
+        check(chat.web.configuration.websiteDataStore === grok.web.configuration.websiteDataStore && grok.web.configuration.websiteDataStore === gem.web.configuration.websiteDataStore,"profile shared even after lazy loads")
+        check(chat.frame.maxX < grok.frame.minX && grok.frame.maxX < gem.frame.minX,"non-overlapping pane geometry")
+        let draft="한글 문장과 'quotes' <script>safe</script>"
+        app.strip.entry.string=draft;app.distribute()
+        _=await until{!app.pendingDraft}
+        let value="document.querySelector('textarea').value"
+        check(await inspect(chat,value)==draft,"ChatGPT safe draft placement")
+        check(await inspect(grok,value)==draft,"Grok safe draft placement")
+        check(await inspect(gem,"document.querySelector('[contenteditable]').textContent")==draft,"Gemini rich-text draft placement")
+        check(await inspect(chat,"sends")=="0","no auto submit")
+        app.strip.entry.string="다른 질문";app.distribute();_=await until{!app.pendingDraft}
+        check(await inspect(chat,value)==draft,"no draft overwrite")
+        app.strip.entry.string=""
+        app.setLayout(.single);app.select(.grok)
+        check(app.webArea.subviews.count==1 && chat.window==nil && gem.window==nil,"detach inactive sites")
+        let t0=Date()
+        for n in 0..<24 {app.select(Service(rawValue:n%3)!)}
+        let duration=Date().timeIntervalSince(t0)
+        print("24 sync native tab changes, ms:",Int(duration*1000))
+        check(app.panes.count==3 && app.focused===gem,"warm tabs reused")
+        app.hide();await wait(90)
+        check(!app.panel.isVisible && app.webArea.subviews.isEmpty,"hide detaches views")
+        app.show();app.select(.chatGPT);await wait(260)
+        check(await inspect(chat,value)==draft,"same draft after show")
+        let normal=app.panel.frame.height
+        app.smallToggle();await wait(110)
+        snapshot("small")
+        headerChecks("compact")
+        check(app.strip.frame.maxY==app.divider.frame.minY,"compact editor flush with seam")
+        check(app.compact && app.webArea.isHidden && app.panel.frame.height<=241,"quick entry")
+        app.smallToggle();await wait(110)
+        check(!app.compact && app.panel.frame.height==normal,"restore normal window")
+        app.configure([.chatGPT,.gemini],.comparison);check(app.list == [.chatGPT,.gemini] && app.webArea.subviews.count==2,"two-pane mode")
+        app.select(.grok);check(!app.list.contains(.grok) && app.list.count==2,"hidden service cannot be selected")
+        app.configure([.claude,.codex],.comparison)
+        await fixture(.claude,"<main><div class='ProseMirror' data-testid='chat-input' contenteditable='true' role='textbox'><p><br></p></div></main>")
+        await fixture(.codex,"<main><form data-codex-composer><textarea placeholder='Describe a task'></textarea></form></main>")
+        app.toggleDraft()
+        check(!app.strip.targets.contains(.codex),"Codex unchecked by default")
+        app.strip.toggle(.codex)
+        app.strip.entry.string=draft;app.distribute();_=await until{!app.pendingDraft}
+        check(await inspect(app.pane(.claude),"document.querySelector('[contenteditable]').textContent")==draft,"Claude draft placement")
+        check(await inspect(app.pane(.codex),value)==draft,"Codex draft placement")
+        check(app.pane(.codex).web.configuration.websiteDataStore === chat.web.configuration.websiteDataStore,"Codex uses ChatGPT profile")
+        app.configure(Service.allCases,.comparison)
+        check(app.webArea.subviews.count==6 && app.list.count==6,"six-way layout")
+        await fixture(.gena,"<main><form><textarea aria-label='메시지 입력'></textarea><button type='submit' data-ux-target='send'>전송</button></form></main>")
+        await wait(450)
+        for provider in app.list {
+            let p=app.pane(provider)
+            let image=try? await p.web.takeSnapshot(configuration:nil)
+            let obj=await inspect(p,"document.querySelector('h1')?.innerText")
+            check(image != nil && obj==provider.name && (image?.size.width ?? 0) > 180,"\(provider.name) WebKit content after layout changes")
+        }
+        snapshot("six")
+        headerChecks("six panes")
+        let one=app.pane(app.list[0]).frame
+        let gapX=one.maxX+0.5, gapY=one.minY-0.5+app.webArea.frame.minY
+        verifySeam("column",at:[NSPoint(x:gapX,y:gapY+20),NSPoint(x:gapX,y:gapY-23)])
+        verifySeam("row",at:[NSPoint(x:39,y:gapY),NSPoint(x:one.midX,y:gapY)])
+        check(app.list.allSatisfy { s in let p=app.pane(s);return abs(p.web.frame.width-p.bounds.width)<1 && p.web.frame.height>=220 },"every webview fills its panel")
+        let frames=app.list.map{app.pane($0).frame}
+        check(frames.indices.allSatisfy{i in frames.indices.allSatisfy{j in i==j || !frames[i].intersects(frames[j])}},"grid non-overlap")
+        app.configure([.gemini],.comparison)
+        check(app.layout == .single && app.list == [.gemini],"single selected service")
+        app.configure(Service.allCases,.single)
+        app.togglePin();check(app.panel.level == .normal,"unpin");app.togglePin()
+        app.setLayout(.single);app.select(.chatGPT)
+        let toggles="""
+        <div role='group' aria-label='Composer mode'>
+        <button type='button' aria-pressed='false' onclick="this.setAttribute('aria-pressed','true');this.nextElementSibling.setAttribute('aria-pressed','false');">Chat</button>
+        <button type='button' aria-pressed='true'>Work</button></div>
+        """
+        await fixture(.chatGPT,toggles+editor)
+        _=await until{chat.mode=="chat"}
+        check(chat.mode=="chat","select Chat on split picker")
+        _=await inspect(chat,"history.pushState({},'', '/codex');document.querySelector('[type=submit]').click();true")
+        check(await inspect(chat,"sends")=="0","block Codex SPA submit")
+        await fixture(.chatGPT,"<form data-logged-out><textarea id='mobile-composer-prompt'></textarea></form>")
+        check(chat.mode=="guest","guest editor")
+        app.select(.gemini)
+        chat.used=false;grok.used=true
+        app.prune(force:true)
+        _=await until(2100){app.panes[.chatGPT]==nil}
+        check(app.panes[.grok]===grok && app.panes[.gemini]===gem,"pressure protects used and active panes")
+        check(app.panes[.chatGPT]==nil,"pressure releases untouched home")
+        await runSendChecks(app,check:check)
+        app.configure([.chatGPT,.claude,.gena],.single)
+        check(app.tabs[Service.gena.rawValue].indexKey==3 && app.tabs[Service.claude.rawValue].indexKey==2,"dynamic shortcut numbering")
+        @MainActor func shortcut(_ k:String,_ code:UInt16,_ flags:NSEvent.ModifierFlags)->Bool {
+            guard let event=NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:flags,timestamp:0,windowNumber:app.panel.windowNumber,context:nil,characters:k,charactersIgnoringModifiers:k,isARepeat:false,keyCode:code) else{return false}
+            return app.route(event)
+        }
+        check(shortcut("3",20,[.command]) && app.selected == .gena,"Cmd-3 activates GenA")
+        check(shortcut("D",2,[.command,.shift]) && app.layout == .comparison,"shift Cmd D compares")
+        check(shortcut("ㅇ",2,[.command,.shift]) && app.layout == .single,"Korean keyboard fallback")
+        check(shortcut("ㄷ",14,[.command,.shift]) && app.layout == .comparison && !app.strip.isHidden,"Korean keyboard shared input")
+        app.toggleDraft()
+        check(shortcut("E",14,[.command,.shift]) && !app.strip.isHidden,"shift Cmd E opens shared question")
+        check(app.strip.targets == [.chatGPT,.claude,.gena],"only visible targets")
+        app.strip.toggle(.claude)
+        check(app.strip.targets == [.chatGPT,.gena],"manual target deselection")
+        await testTabFlow(app,check)
+        check(app.profiles.mode == .shared,"new profile policy defaults to shared")
+        check(Service.allCases.allSatisfy{LoginMode.shared.owner($0).storeID == Service.chatGPT.storeID},"all six reuse preexisting ChatGPT UUID")
+        check(Service.allCases.allSatisfy{LoginMode.isolated.owner($0).storeID == $0.storeID},"original profile IDs preserved")
+        app.configure(Service.allCases,.comparison)
+        let keeper=app.pane(.chatGPT)
+        let sharedProfile=keeper.web.configuration.websiteDataStore
+        check(!sharedProfile.isPersistent && app.panes.values.allSatisfy{$0.web.configuration.websiteDataStore===sharedProfile},"six panes use one synthetic profile")
+        check(app.profileMenu().items.map{$0.state} == [.on,.off,.off],"profile selection reflects shared mode")
+        // Synthetic .invalid origins only. No external request and no access to real site data.
+        let doc=#"<title>Local profile test</title><meta http-equiv="Content-Security-Policy" content="default-src 'none'">"#
+        let origin=URL(string:"https://identity.mandoo.invalid/")!
+        for p in app.panes.values {p.web.loadHTMLString(doc,baseURL:origin)}
+        await wait(250)
+        let allReady=await until{app.panes.values.allSatisfy{!$0.web.isLoading && $0.web.url?.host==origin.host}}
+        check(allReady,"synthetic profile test origin loaded across six panes")
+        let probe="'local-suite-key'"
+        let write=await inspect(keeper,"document.title==='Local profile test' && (localStorage.setItem(\(probe),'shared-fixture'),true)")
+        check(write=="1" || write=="true","synthetic login page seeded")
+        let reader="document.title==='Local profile test' && localStorage.getItem(\(probe))"
+        for site in Service.allCases {check(await inspect(app.pane(site),reader)=="shared-fixture","\(site.name) same-origin profile access")}
+        if !CommandLine.arguments.contains("--live") {await loginFlowChecks(app,check:check)}
+        let g=app.pane(.grok)
+        g.web.loadHTMLString(doc,baseURL:URL(string:"https://other.mandoo.invalid/")!)
+        await wait(300)
+        check(await inspect(g,"document.title==='Local profile test' && localStorage.getItem(\(probe))===null ? 'separate':'error'")=="separate","one service origin cannot see another origin")
+        app.applyProfile(.separateGenA)
+        check(app.pane(.gena).web.configuration.websiteDataStore !== sharedProfile && app.pane(.grok)===g && app.pane(.chatGPT)===keeper,"GenA optional separate profile")
+        app.applyProfile(.isolated)
+        let ids=Service.allCases.map{ObjectIdentifier(app.pane($0).web.configuration.websiteDataStore)}
+        check(Set(ids).count==6 && app.pane(.chatGPT)===keeper,"six independent profiles on request")
+        let isolated=app.pane(.gemini)
+        isolated.web.loadHTMLString(doc,baseURL:origin)
+        await wait(370)
+        check(await inspect(isolated,"document.title==='Local profile test' && localStorage.getItem(\(probe))===null ? 'isolated':'error'")=="isolated","synthetic separate tab cannot see shared identity site state")
+        app.applyProfile(.shared)
+        let restored=app.pane(.gemini)
+        restored.web.loadHTMLString(doc,baseURL:origin)
+        await wait(370)
+        check(await inspect(restored,reader)=="shared-fixture","synthetic shared identity state survives profile switching")
+        check(app.panes.values.allSatisfy{$0.web.configuration.websiteDataStore===sharedProfile} && app.pane(.chatGPT)===keeper,"return to shared without discarding source")
+        check(app.strip.selection.isEmpty,"stale draft destinations reset")
+        app.configure(Service.allCases,.single)
+        print("Synthetic exercise process MB excluding web content",footprintMB())
+        if CommandLine.arguments.contains("--live") {
+            app.setLayout(.comparison)
+            for p in app.panes.values {p.home()}
+            await wait(2300)
+            _=await until(16000){app.panes.values.allSatisfy{!$0.web.isLoading}}
+            await wait(1300)
+            app.setLayout(.single);app.select(.chatGPT);await wait(350)
+            snapshot("public")
+            app.setLayout(.comparison);await wait(350)
+            for s in Service.allCases {
+                let p=app.pane(s)
+                let screen=await inspect(p,"JSON.stringify([document.readyState, document.body?.innerText.length>50,document.querySelectorAll('textarea,[contenteditable=true]').length,!!document.querySelector('input[type=password]'),document.title.slice(0,42)])")
+                print("Public, no account",s.name,p.web.url?.host ?? "-",p.mode,screen.replacingOccurrences(of:"\u{b7}",with:","))
+                let markers = await inspect(p,"JSON.stringify(Array.from(document.querySelectorAll('textarea,[contenteditable=true]')).map(e=>[e.tagName,e.getAttribute('role'),e.getAttribute('aria-label'),e.getAttribute('placeholder'),e.id,e.className?.slice(0,75),e.getBoundingClientRect().width]))")
+                let status:String=await withCheckedContinuation {c in p.state{c.resume(returning:$0)}}
+                print("Public composer",s.name,markers.replacingOccurrences(of:"\u{b7}",with:","),status)
+                check(!p.loadFailure && p.web.url?.scheme=="https" && p.web.url.map{s.destination($0) == .service || s.destination($0) == .authentication}==true,"\(s.name) public navigation")
+            }
+            print("Live shell process MB excluding web content",footprintMB())
+        }
+        print("Checks:",count,"failures:",failures)
+        fflush(stdout);exit(failures == 0 ? 0:1)
+    }
+}
+// Offline fixtures only. The WKWebView scripts come from the application bundle.
+@MainActor func runSendChecks(_ app:Mandoo, check:@escaping (Bool,String)->Void) async {
+    guard app.testing else { check(false,"refuse send checks outside test mode"); return }
+    app.configure(Service.allCases,.comparison)
+    app.root.layoutSubtreeIfNeeded()
+    let services = Service.allCases
+    let prompt = "Local <text> 샘플 & 'quotes'"
+    let deadline = Date().addingTimeInterval(11.5)
+    let marker = UUID().uuidString
+    @MainActor func pause() async { try? await Task.sleep(nanoseconds:50_000_000) }
+    @MainActor func read(_ s:Service, _ expression:String) async -> String {
+        let script = "document.body?.dataset.fixture === '\(marker)' ? String((\(expression))) : 'not-ready'"
+        do { return try await app.pane(s).web.evaluateJavaScript(script) as? String ?? "error" }
+        catch { return "error" }
+    }
+    func content(_ s:Service) -> String {
+        switch s {
+        case .chatGPT:
+            return "<form data-chatgpt-composer data-thread-find-composer='true'><textarea id='prompt-textarea'></textarea><button data-testid='send-button' aria-label='Send prompt'>Send</button></form>"
+        case .gemini:
+            return "<form><input-area><rich-textarea><div contenteditable='true'><p><br></p></div></rich-textarea><button class='send-button' aria-label='Send message'>Send</button></input-area></form>"
+        case .grok:
+            return "<form class='query-bar'><textarea placeholder='Ask Grok'></textarea><button aria-label='Submit'>Send</button></form>"
+        case .claude:
+            return "<form><fieldset><div class='ProseMirror' data-testid='chat-input' contenteditable='true' role='textbox'><p><br></p></div><button aria-label='Send message'>Send</button></fieldset></form>"
+        case .codex:
+            return "<form data-codex-composer><textarea placeholder='Describe a task'></textarea><button aria-label='Send'>Send</button></form>"
+        case .gena:
+            return "<form><textarea aria-label='메시지 입력'></textarea><button data-ux-target='send' aria-label='전송 버튼'>전송</button></form>"
+        }
+    }
+    for s in services {
+        let p = app.pane(s)
+        guard !p.web.configuration.websiteDataStore.isPersistent else {
+            check(false,"send checks require an isolated test view"); return
+        }
+        let page = """
+        <!doctype html><html><head><meta charset="utf-8">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; form-action 'none'; base-uri 'none'; connect-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+        <style>
+        body{margin:6px;font:12px system-ui}h1{margin:0;font-size:13px}
+        fieldset{margin:0;border:0;padding:0;min-width:0}
+        rich-textarea,input-area,button,textarea,[contenteditable]{display:block}
+        textarea,[contenteditable]{box-sizing:border-box;width:96%;height:45px;font:12px system-ui;overflow:auto}
+        button{height:26px;min-width:50px}p{margin:0}
+        </style></head><body data-fixture="\(marker)"><h1>\(s.name)</h1><main>\(content(s))</main>
+        <script>
+        window.clicks=0;window.submits=0;
+        document.addEventListener('submit',e=>{e.preventDefault();window.submits++},true);
+        document.addEventListener('click',e=>{if(e.target.closest('button'))window.clicks++},true);
+        window.editor=document.querySelector('textarea,[contenteditable]');
+        window.valueOfDraft=()=>editor.value ?? editor.innerText;
+        window.clearDraft=()=>{if(editor.tagName==='TEXTAREA')editor.value='';else editor.innerHTML='<p><br></p>'};
+        </script></body></html>
+        """
+        p.web.loadHTMLString(page,baseURL:s.home)
+    }
+    // Do not invoke send on a stale page, even if its base URL happens to match.
+    var ready = Set<Service>()
+    let loadDeadline = Date().addingTimeInterval(3)
+    while ready.count < services.count && Date() < loadDeadline {
+        await pause()
+        for s in services where !ready.contains(s) {
+            let p = app.pane(s)
+            if !p.web.isLoading, p.web.url?.host == s.domain,
+               await read(s,"document.readyState==='complete' && typeof valueOfDraft==='function'") == "true" {
+                ready.insert(s)
+            }
+        }
+    }
+    guard ready.count == services.count else { check(false,"offline fixtures loaded"); return }
+    @MainActor func invoke(_ targets:[Service], _ text:String) async -> [Service:String] {
+        var result = [Service:String]()
+        for s in targets {
+            guard await read(s,"window.clicks===0 && window.submits===0") == "true", !app.pane(s).web.isLoading else {
+                result[s] = "stale"; continue
+            }
+            app.pane(s).send(text) { result[s] = $0 }
+        }
+        while result.count < targets.count && Date() < deadline { await pause() }
+        return result
+    }
+    let sent = await invoke(services,prompt)
+    for s in services {
+        let manual = s == .codex
+        let clicks = await read(s,"window.clicks")
+        let draft = await read(s,"valueOfDraft()")
+
+        check(sent[s] == (manual ? "manual" : "clicked") && clicks == (manual ? "0" : "1")
+              && draft == (manual ? "" : prompt), "\(s.name) explicit send policy and exact click count")
+    }
+    guard sent.count == services.count else { return }
+    // Refusal cases run in parallel to avoid serial WebKit background timer delays.
+    let changes:[Service:String] = [
+        .chatGPT:"clearDraft();document.querySelector('form').setAttribute('data-work-composer','')",
+        .grok:"clearDraft();document.querySelector('form').insertAdjacentHTML('beforeend','<span data-attachment-id=mock>file</span>')",
+        .gemini:"clearDraft();const b=document.querySelector('button');b.after(b.cloneNode(true))",
+        .claude:"", // Existing rich-text draft.
+        .gena:"clearDraft();document.querySelector('button').setAttribute('aria-label','중지 버튼')"
+    ]
+    for (s,change) in changes {
+        let ok = await read(s,"(()=>{\(change);window.clicks=0;window.submits=0;return true})()")
+        guard ok == "true" else { check(false,"refusal fixture setup"); return }
+    }
+    let second = "Local second attempt"
+    let denied = await invoke(services.filter { $0 != .codex },second)
+    let expected:[Service:[String]] = [.chatGPT:["blocked","busy"],.grok:["blocked"],.gemini:["review"],.claude:["draft"],.gena:["busy"]]
+    for (s,statuses) in expected {
+        let untouched = await read(s,"window.clicks===0 && window.submits===0")
+        let draft = await read(s,"valueOfDraft()")
+        let expectedDraft = s == .gemini ? second : (s == .claude ? prompt : "")
+        check(statuses.contains(denied[s] ?? "") && untouched == "true"
+              && draft == expectedDraft, "\(s.name) guarded send (\(denied[s] ?? "timeout"))")
+    }
+    // Exercise the common input only while every pane is a CSP-restricted local fixture.
+    let enterPrompt="한 번만 보내기"
+    guard services.allSatisfy({ app.pane($0).authPanel == nil }) else {check(false,"unexpected auth");return}
+    for s in services {
+        let done=await read(s,"(()=>{clearDraft();window.clicks=0;window.submits=0;document.querySelector('form').removeAttribute('data-work-composer');document.querySelector('[data-attachment-id]')?.remove();return true})()")
+        guard done=="true" else {check(false,"offline keyboard fixture");return}
+    }
+    func key(_ flags:NSEvent.ModifierFlags=[],again:Bool=false)->NSEvent {
+        NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:flags,timestamp:ProcessInfo.processInfo.systemUptime,
+        windowNumber:app.panel.windowNumber,context:nil,characters:"\r",charactersIgnoringModifiers:"\r",isARepeat:again,keyCode:36)!
+    }
+    if app.strip.isHidden {app.toggleDraft()}
+    app.strip.selection=[.chatGPT,.grok,.codex];app.strip.updateTargets()
+    let editor=app.strip.entry
+    editor.string=enterPrompt
+    check(QuestionBox.action(for:key(),composing:true) == .none,"IME Return guard")
+    check(QuestionBox.action(for:key(.shift),composing:false) == .newline,"Shift Return inserts a newline")
+    check(QuestionBox.action(for:key(.command),composing:false) == .draft,"Cmd Return draft")
+    check(QuestionBox.action(for:key([.command,.shift]),composing:false) == .review,"review option")
+    editor.keyDown(with:key(again:true))
+    check(!app.pendingDraft && editor.string==enterPrompt,"holding Enter does not send")
+    editor.keyDown(with:key())
+    check(app.pendingDraft,"Enter starts a single batch")
+    editor.keyDown(with:key(again:true))
+    let limit=Date().addingTimeInterval(6)
+    while app.pendingDraft && Date()<limit {await pause()}
+    for s in services {
+        let expected=s == .chatGPT || s == .grok ? "1":"0"
+        check(await read(s,"window.clicks")==expected,"Return target \(s.name)")
+    }
+    check(!app.pendingDraft && editor.string.isEmpty && !app.strip.isHidden,"ready for next shared question")
+    editor.string=""
+    app.toggleDraft()
+}
+
+@MainActor func testTabFlow(_ app:Mandoo, _ check:@escaping(Bool,String)->Void) async {
+    guard app.testing else {return}
+    let original=app.tabOrder
+    let selected=app.selected
+    let before=app.enabled
+    let controls=app.tabs
+    check(before==[.chatGPT,.claude,.gena],"tab input order")
+    let view=app.focused?.web
+    app.strip.entry.string="순서를 바꿔도 보존할 질문"
+    let stripSelection=app.strip.selection
+    let first=controls[before[0].rawValue].frame.midX
+    let last=controls[before[2].rawValue].frame.midX
+    app.drag(.chatGPT,to:last,finished:false)
+    check(!app.insertionLine.isHidden && app.enabled==before,"drag before commit")
+    app.drag(.chatGPT,to:.nan,finished:true)
+    check(app.insertionLine.isHidden && app.enabled==before,"cancel drag")
+    app.drag(.chatGPT,to:last,finished:true)
+    check(app.enabled==[.claude,.gena,.chatGPT] && app.selected==selected && view===app.focused?.web,"tab moves without page reload")
+    check(app.panes[.claude]!.frame.minX<app.panes[.gena]!.frame.minX && app.panes[.chatGPT]!.frame.minX>app.panes[.gena]!.frame.minX,"comparison moved")
+    check(app.strip.targets==[.gena,.chatGPT] && app.strip.selection==stripSelection && app.strip.entry.string.hasPrefix("순서"),"draft, targets and sort order retained")
+    check(controls[Service.gena.rawValue].indexKey==2 && controls[0].indexKey==3,"shortcut follows moved tabs")
+    let id="local.personal.MandooChat.Tests."+UUID().uuidString
+    if let storage=UserDefaults(suiteName:id) {
+        defer {storage.removePersistentDomain(forName:id)}
+        app.tabOrder.save(storage)
+        check(TabOrder(defaults:storage)==app.tabOrder,"persist and reload full order")
+        storage.set([4,4,-1,6,1,90],forKey:"serviceOrder")
+        let recovered=TabOrder(defaults:storage)
+        check(recovered.all.count==6 && Set(recovered.all).count==6,"sanitize duplicate and invalid order")
+    }
+    app.hideTab(.gena)
+    check(app.enabled==[.claude,.chatGPT] && app.selected == .chatGPT && app.strip.entry.string.hasPrefix("순서"),"hide chooses adjacent tab and keeps unsent text")
+    app.unhide()
+    check(app.enabled==[.claude,.gena,.chatGPT] && app.selected == .gena && app.focused?.web===view,"restore returns the same web view")
+    check(!app.strip.targets.contains(.gena),"restoring tab does not expand draft recipients")
+    app.hideTab(.claude,others:true)
+    check(app.enabled==[.claude] && app.layout == .single,"isolate one tab")
+    app.hideTab(.claude)
+    check(app.enabled==[.claude],"cannot hide the last tab")
+    app.unhide()
+    check(app.enabled.count==3 && app.layout == .comparison,"reopen previous group")
+    app.drag(.chatGPT,to:first,finished:true)
+    check(app.enabled==before,"move back to first")
+    let picker=ServicePicker(before,order:app.tabOrder.all,current:.gena)
+    picker.loadView()
+    picker.shift(.claude,-1);picker.setVisible(.grok,true);picker.setVisible(.chatGPT,false)
+    check(picker.chosen==[.grok,.claude,.gena],"picker custom order")
+    check(app.enabled==before,"changes not applied before commit")
+    var applied:[Service]=[]
+    picker.apply={items,_,_ in applied=items}
+    picker.commit(.single)
+    check(applied==picker.chosen,"picker Apply")
+    if let folder=ProcessInfo.processInfo.environment["MANDOO_TEST_IMAGES"] {
+        let v=picker.view;v.layoutSubtreeIfNeeded()
+        if let image=v.bitmapImageRepForCachingDisplay(in:v.bounds){
+            v.cacheDisplay(in:v.bounds,to:image)
+            try? image.representation(using:.png,properties:[:])?.write(to:URL(fileURLWithPath:folder).appendingPathComponent("picker.png"))
+        }
+    }
+    // Synthetic pointer events stay inside this hidden NSApplication. No system input.
+    func point(_ x:CGFloat)->NSPoint{ app.head.convert(NSPoint(x:x,y:app.head.bounds.midY),to:nil) }
+    func mouse(_ type:NSEvent.EventType,_ x:CGFloat)->NSEvent{
+        NSEvent.mouseEvent(with:type,location:point(x),modifierFlags:[],timestamp:ProcessInfo.processInfo.systemUptime,
+            windowNumber:app.panel.windowNumber,context:nil,eventNumber:1,clickCount:1,pressure:1)!
+    }
+    NSApp.postEvent(mouse(.leftMouseUp,last),atStart:true)
+    NSApp.postEvent(mouse(.leftMouseDragged,last),atStart:true)
+    controls[0].mouseDown(with:mouse(.leftMouseDown,first))
+    check(app.enabled==[.claude,.gena,.chatGPT],"AppKit pointer drag")
+    app.configure(before,.comparison,order:original.all)
+    NSApp.postEvent(mouse(.leftMouseUp,first),atStart:true)
+    controls[0].mouseDown(with:mouse(.leftMouseDown,first))
+    check(app.selected == .chatGPT && app.enabled==before,"click without drag")
+    app.strip.entry.string=""
+    app.configure(Service.allCases,.single,order:Service.allCases)
+}
+
+@MainActor func loginFlowChecks(_ app:Mandoo,check:@escaping (Bool,String)->Void) async {
+    guard app.testing else{return}
+    let pane=app.pane(.grok)
+    guard !pane.web.configuration.websiteDataStore.isPersistent else{check(false,"isolated popup test");return}
+    for host in ["accounts.google.com","accounts.x.ai","accounts.spacexsi.com","auth.grok.com","auth.grokipedia.com","auth.grokusercontent.com"] {
+        let normal=URL(string:"https://"+host+"/")!
+        check(Service.grok.destination(normal) == .authentication,"Grok sign-in host "+host)
+        check(Service.grok.destination(URL(string:"https://"+host+".invalid/")!) == .outside,"reject lookalike "+host)
+    }
+    check(Service.grok.destination(URL(string:"http://accounts.spacexsi.com/")!) == .blocked,"reject unencrypted login")
+    check(Service.grok.destination(URL(string:"https://accounts.spacexsi.com:9000/")!) == .blocked,"reject non-standard port")
+    check(Service.grok.destination(URL(string:"https://accounts.spacexsi.com@unrelated.invalid/")!) == .blocked,"reject userinfo")
+    check(Service.chatGPT.destination(URL(string:"https://auth.grokusercontent.com/")!) == .outside,"Grok hosts scoped to Grok")
+    @MainActor func tick(_ t:Int=90) async{try? await Task.sleep(nanoseconds:UInt64(t)*1000000)}
+    @MainActor func until(_ test:()->Bool) async{
+        for _ in 0..<23 {if test(){return};await tick()}
+    }
+    @MainActor func read(_ v:WKWebView,_ js:String) async->String{
+        do{return try await v.evaluateJavaScript(js) as? String ?? "nil"}catch{return "failed"}
+    }
+    // This page is constructed in memory with a reserved origin and no network permissions.
+    let doc=#"<meta http-equiv="Content-Security-Policy" content="default-src 'none';form-action 'none';base-uri 'none'"><title>Local OAuth simulation</title>"#
+    pane.web.loadHTMLString(doc,baseURL:URL(string:"https://identity.mandoo.invalid/")!)
+    await tick(250)
+    await until{!pane.web.isLoading && pane.web.url?.host=="identity.mandoo.invalid"}
+    guard pane.web.url?.host=="identity.mandoo.invalid", await read(pane.web,"document.title")=="Local OAuth simulation" else{check(false,"local navigation test");return}
+    let result=await read(pane.web,"window.stubChild=window.open('about:blank','_blank');window.stubChild?'opened':'not opened'")
+    await until{pane.authView != nil}
+    check(result=="opened" && pane.authView != nil,"first auth popup created")
+    if let popup=pane.authView {
+        await tick(110)
+        check(popup.configuration.websiteDataStore===pane.web.configuration.websiteDataStore,"same browser profile for popup")
+        let second=await read(popup,"window.stubNested=window.open('about:blank','_blank');window.stubNested?'opened':'not opened'")
+        await until{pane.popupViews.count>1}
+        check(second=="opened" && pane.popupViews.count==2,"nested auth popup created")
+        if let nested=pane.authView,nested !== popup {
+            await tick(110)
+            let reply=await read(nested,"window.opener && window.opener.opener ? 'linked':'broken'")
+            check(reply=="linked","opener chain preserved")
+            _=await read(nested,"window.close();'close'")
+            await until{pane.popupViews.count==1}
+            check(pane.authView===popup && !popup.isHidden,"nested popup restores parent")
+        }
+        _=await read(popup,"window.close();'close'")
+        await until{pane.authPanel==nil}
+        check(pane.authPanel==nil && pane.authView==nil && pane.popupViews.isEmpty,"popup cleanup")
+    }
+    pane.authPanel?.close()
+    pane.failed(pane.web,NSError(domain:"WebKitErrorDomain",code:102))
+    check(!pane.authBar.isHidden && pane.authLabel.stringValue.contains("102"),"login block visible to user")
+    pane.clearLoginProblem()
+    check(pane.authBar.isHidden,"dismiss login issue")
+}

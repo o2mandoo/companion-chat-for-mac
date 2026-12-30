@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>local.personal.MandooChat</string>
+<key>CFBundleName</key><string>Mandoo Chat</string>
+<key>CFBundleDisplayName</key><string>Mandoo Chat</string>
+<key>CFBundleExecutable</key><string>MandooChat</string>
+<key>CFBundleIconFile</key><string>MandooChat.icns</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>1.5.1</string>
+<key>CFBundleVersion</key><string>7</string>
+<key>CFBundleDevelopmentRegion</key><string>ko</string>
+<key>CFBundleLocalizations</key><array><string>ko</string><string>en</string></array>
+<key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>LSUIElement</key><true/>
+<key>NSHighResolutionCapable</key><true/>
+<key>NSMicrophoneUsageDescription</key><string>웹에서 직접 음성 입력을 시작할 때 마이크를 사용합니다.</string>
+</dict></plist>

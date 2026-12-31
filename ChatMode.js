@@ -143,6 +143,9 @@
   function relevant(record) {
     const el = record.target;
     if (record.type === 'attributes') {
+      // Rendering a controlled input can write the same flags on every edit.
+      // Only a changed flag can require a new mode decision.
+      if (record.oldValue === el.getAttribute(record.attributeName)) return false;
       // A mode flag can be on the editor itself, including when the flag is removed.
       if (el.parentElement?.closest(ignore)) return false;
       switch (record.attributeName) {
@@ -170,7 +173,7 @@
   function start() {
     new MutationObserver(records=>{
       if (timer === undefined && !document.hidden && records.some(relevant)) refresh();
-    }).observe(document,{subtree:true,childList:true,attributes:true,attributeFilter:[
+    }).observe(document,{subtree:true,childList:true,attributes:true,attributeOldValue:true,attributeFilter:[
       'aria-pressed','aria-selected','aria-checked','data-state','data-chatgpt-composer',
       'data-mode','data-composer-mode','data-work-composer','data-codex-composer',
       'data-mobile-composer-prompt','data-logged-out','aria-hidden','hidden','inert'

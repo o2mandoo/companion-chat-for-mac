@@ -75,6 +75,11 @@ import Darwin
             let y=app.divider.frame.midY
             verifySeam(title,at:stride(from:CGFloat(8),to:app.root.bounds.width-8,by:CGFloat(11)).map{NSPoint(x:$0,y:y)})
         }
+        if CommandLine.arguments.contains("--latency") {
+            await latencyChecks(app,check)
+            print("Checks:",count,"failures:",failures)
+            fflush(stdout);exit(failures==0 ? 0:1)
+        }
         if CommandLine.arguments.contains("--typing-only") {
             await typingChecks(app,check)
             print("Checks:",count,"failures:",failures)

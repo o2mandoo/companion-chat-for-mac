@@ -2,7 +2,7 @@
 
 [한국어](README.ko.md) | English
 
-Press **⌃⌥⌘Space** to show a floating chat window. Press it again to hide the window and return to your previous app. Mandoo Chat 1.7.0 uses Swift, AppKit and WebKit on Apple silicon Macs running macOS 14 or later. The interface is in Korean.
+Press **⌃⌥⌘Space** to show a floating chat window. Press it again to hide the window and return to your previous app. Mandoo Chat 1.7.1 uses Swift, AppKit and WebKit on Apple silicon Macs running macOS 14 or later. The interface is in Korean.
 
 ## Get started
 
@@ -15,6 +15,10 @@ Press **⌃⌥⌘Space** to show a floating chat window. Press it again to hide 
 The **bottom toolbar** appears when the pointer enters the bottom 10 points of the window and hides when you move away. To keep it visible, open **…** or right-click the menu bar icon and enable **하단 도구 막대 항상 표시**. This setting is separate from keeping the window above other apps.
 
 If the global shortcut is busy, Mandoo tries **⌃⌥⌘A** and retries the preferred shortcut periodically. Click the menu bar icon to show or hide the window. Right-click to see the active shortcut.
+
+## Check typing in the ChatGPT web editor
+
+Choose **… → ChatGPT 입력 지연 확인 → 15초 측정 시작** and type into the original web editor for 15 seconds. No message needs to be sent. The menu shows the last 95th percentile time for each interval from `beforeinput` to `input` and from `input` to the next animation frame callback. These intervals exclude physical keyboard and operating system input latency and do not measure completed screen presentation. This optional check reads no keys or text and stores only a summary in memory. It writes no logs and sends no data.
 
 ## Type in a native Mac editor
 
@@ -85,7 +89,7 @@ Run the checks in a logged-in macOS desktop session.
 ./build/MandooChecks.app/Contents/MacOS/MandooChat
 ```
 
-Append `--typing-only` to the last command to measure document searches and geometry reads during synthetic Korean editing. This measures app overhead and excludes live site rendering and physical keyboard latency.
+Append `--latency` to compare a plain WebKit view with Mandoo using the same offline editor. Append `--typing-only` to the last command to measure document searches and geometry reads during synthetic Korean editing. This measures app overhead and excludes live site rendering and physical keyboard latency.
 
 The checks use temporary WebKit profiles and local fixtures for sending. Adding `--live` to the last command also loads public service pages. It does not test signed-in accounts or send live questions.
 

@@ -8,7 +8,7 @@ flags=(-swift-version 5 -target arm64-apple-macosx14.0 -module-cache-path "$cach
 name="Mandoo Chat"
 if [[ "${2:-}" == "--check" ]]; then
   name=MandooChecks
-  flags+=(-D CHECK Tests.swift TypingChecks.swift)
+  flags+=(-D CHECK Tests.swift TypingChecks.swift LatencyChecks.swift)
 else
   flags+=(-O -whole-module-optimization)
 fi
@@ -26,7 +26,7 @@ for mark in chatgpt grok gemini claude codex gena; do
     cp "Logos/$mark.png" "$bundle/Resources/Logos/"
   fi
 done
-/usr/bin/xcrun swiftc "${flags[@]}" main.swift Service.swift Website.swift SitePicker.swift WebPane.swift UI.swift BackgroundDrag.swift BottomBar.swift HotKey.swift TabOrder.swift TabDrag.swift -o "$bundle/MacOS/MandooChat"
+/usr/bin/xcrun swiftc "${flags[@]}" main.swift Service.swift Website.swift SitePicker.swift WebPane.swift UI.swift InputTiming.swift BackgroundDrag.swift BottomBar.swift HotKey.swift TabOrder.swift TabDrag.swift -o "$bundle/MacOS/MandooChat"
 if [[ "$name" == "Mandoo Chat" ]]; then
   /usr/bin/swift -module-cache-path "$cache" Icon.swift "$bundle/Resources/MandooChat.icns"
 fi

@@ -4,6 +4,8 @@ import WebKit
 final class Mandoo:NSObject,NSApplicationDelegate,NSWindowDelegate {
     let panel=MandooWindow(contentRect:NSRect(x:0,y:0,width:576,height:716),styleMask:[.titled,.fullSizeContentView,.resizable,.closable],backing:.buffered,defer:false)
     let root=WorkspaceView()
+    var timingInProgress=false
+    var timingResult:String?
     var barPinned=false
     var dragBackground=true
     var barRevealed=false
@@ -811,7 +813,7 @@ final class Mandoo:NSObject,NSApplicationDelegate,NSWindowDelegate {
     enum Action:Int {
         case show,create,compare,solo,choose,compose,pin,collapse
         case reload,back,forward,zoomIn,zoomOut,zoomDefault,power,release,reset,reconnect,quit
-        case first,second,third,fourth,fifth,sixth,seventh,eighth,ninth,help,unhide,labels,headerOpacity,barPin,backgroundDrag,quickInput
+        case first,second,third,fourth,fifth,sixth,seventh,eighth,ninth,help,unhide,labels,headerOpacity,barPin,backgroundDrag,quickInput,checkTiming
     }
     @objc func runItem(_ sender:NSMenuItem){
         guard let act=Action(rawValue:sender.tag) else{return}
@@ -840,6 +842,7 @@ final class Mandoo:NSObject,NSApplicationDelegate,NSWindowDelegate {
         case .choose:pickServices()
         case .compose:toggleDraft()
         case .quickInput:toggleQuickEditor()
+        case .checkTiming:checkChatTiming()
         case .collapse:smallToggle()
         case .pin:togglePin()
         case .reload:focused?.reload()
@@ -954,6 +957,14 @@ final class Mandoo:NSObject,NSApplicationDelegate,NSWindowDelegate {
         m.addItem(withTitle:"로그인 프로필",action:nil,keyEquivalent:"").submenu=profileMenu()
         add(m,"빈 탭 자동 정리",.power,checked:defaults.bool(forKey:"saveEnergy"))
         add(m,"백그라운드 탭 닫기…",.release)
+        if selected == .chatGPT && !compact {
+            let timing=NSMenu()
+            m.addItem(withTitle:"ChatGPT 입력 지연 확인",action:nil,keyEquivalent:"").submenu=timing
+            if let timingResult {timing.addItem(withTitle:timingResult,action:nil,keyEquivalent:"")}
+            timing.addItem(withTitle:"내용 수집 없이 처리 시간만 확인합니다",action:nil,keyEquivalent:"")
+            if timingInProgress {timing.addItem(withTitle:"측정 중…",action:nil,keyEquivalent:"")}
+            else {add(timing,"15초 측정 시작",.checkTiming)}
+        }
         add(m,"현재 화면 가운데로",.reset)
         add(m,"단축키 보기",.help,"/")
         if hotKey.shortcutLabel != "⌃⌥⌘Space" {add(m,"단축키 다시 연결",.reconnect)}

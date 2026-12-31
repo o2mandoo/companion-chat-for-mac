@@ -75,6 +75,11 @@ import Darwin
             let y=app.divider.frame.midY
             verifySeam(title,at:stride(from:CGFloat(8),to:app.root.bounds.width-8,by:CGFloat(11)).map{NSPoint(x:$0,y:y)})
         }
+        if CommandLine.arguments.contains("--links-only") {
+            await runLinkChecks(app,check:check)
+            print("Checks:",count,"failures:",failures)
+            fflush(stdout);exit(failures==0 ? 0:1)
+        }
         if CommandLine.arguments.contains("--latency") {
             await latencyChecks(app,check)
             print("Checks:",count,"failures:",failures)
@@ -121,6 +126,7 @@ import Darwin
         check(Service.gemini.startURL(from:URL(string:"https://gemini.google.com/u/2/app/test")!).path == "/u/2/app","preserve Gemini account selector")
         check(openAI.destination(URL(string:"https://auth.openai.com/")!) == .authentication,"OpenAI auth")
         let chat=app.pane(.chatGPT)
+        await runLinkChecks(app,check:check)
         await checkBackgroundDrag(app,check)
         if CommandLine.arguments.contains("--drag-only") {
             print("Checks:",count,"failures:",failures)

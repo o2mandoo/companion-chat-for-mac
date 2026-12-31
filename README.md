@@ -2,7 +2,7 @@
 
 [한국어](README.ko.md) | English
 
-Press **⌃⌥⌘Space** to show a floating chat window. Press it again to hide the window and return to your previous app. Mandoo Chat 1.7.1 uses Swift, AppKit and WebKit on Apple silicon Macs running macOS 14 or later. The interface is in Korean.
+Press **⌃⌥⌘Space** to show a floating chat window. Press it again to hide the window and return to your previous app. Mandoo Chat 1.7.2 uses Swift, AppKit and WebKit on Apple silicon Macs running macOS 14 or later. The interface is in Korean.
 
 ## Get started
 
@@ -53,7 +53,7 @@ The trash button removes the entry after you save and confirm. **Removal closes 
 ## Sessions and network activity
 
 - The eight built-in services share an app-specific WebKit profile by default. **로그인 프로필** lets you separate GenA or isolate each service. Changing profiles reopens affected pages without merging stored data. Save drafts first.
-- Mandoo loads a website when its pane is first displayed. Comparison view loads every displayed pane. The websites communicate with their own servers and may load third-party resources. Mandoo runs no chat relay. External links may open in your default browser.
+- Mandoo loads a website when its pane is first displayed. Comparison view loads every displayed pane. The websites communicate with their own servers and may load third-party resources. Mandoo runs no chat relay. External web links clicked in chat open in the default Mac browser, including links requesting a new window. Mandoo keeps the chat in place and handles sign-in windows and supported downloads separately.
 - Hiding the window or switching tabs detaches inactive web views for reuse. WebKit throttles them, but network requests can continue. With **빈 탭 자동 정리** enabled, Mandoo can release an untouched, detached start page it recognizes as empty after about eight minutes or under memory pressure.
 - **백그라운드 탭 닫기…** closes eligible background views after confirmation. Manual cleanup, reloading, quitting or an expired session can lose unsent drafts and temporary conversations.
 

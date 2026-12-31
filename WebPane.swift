@@ -16,7 +16,21 @@ final class ModeSink:NSObject, WKScriptMessageHandler {
 /// Let a floating pane start a drag even when another app is active.
 /// Keep standard WebKit behavior in login windows and when drag is off.
 final class ChatWebView: WKWebView {
+    private func noteLinkGesture() {
+        guard let pane=superview as? WebPane,!pane.authenticating,
+              let url, pane.service.destination(url) == .service else{return}
+        pane.links.activate()
+    }
+    override func keyDown(with event:NSEvent) {
+        if event.keyCode==36 || event.keyCode==76 {noteLinkGesture()}
+        super.keyDown(with:event)
+    }
+    override func otherMouseDown(with event:NSEvent) {
+        if event.buttonNumber==2 {noteLinkGesture()}
+        super.otherMouseDown(with:event)
+    }
     override func mouseDown(with event:NSEvent) {
+        noteLinkGesture()
         (window as? MandooWindow)?.input?(event)
         super.mouseDown(with:event)
     }
@@ -31,6 +45,10 @@ final class ChatWebView: WKWebView {
 
 final class WebPane:PaintView, WKNavigationDelegate, WKUIDelegate, NSWindowDelegate {
     let service:Service
+    let links=ExternalLinks()
+    #if CHECK
+    var testOpenExternal:((URL)->Bool)?
+    #endif
     let web:WKWebView
     lazy var backgroundDrag=BackgroundDrag(self)
     let sink=ModeSink()
@@ -226,24 +244,45 @@ final class WebPane:PaintView, WKNavigationDelegate, WKUIDelegate, NSWindowDeleg
         if url.absoluteString=="about:blank"{reply(.allow);return}
         #endif
         if url.absoluteString=="about:blank" && (a.targetFrame==nil || popupViews.contains(where:{$0===view})) {reply(.allow);return}
+        let blank = view !== web && links.claimBlank(view)
+        // A request for a child frame is never a browser gesture. Neither a
+        // form submission nor a file request may seed an external redirect.
+        if view===web && (a.shouldPerformDownload || !a.sourceFrame.isMainFrame ||
+                           a.navigationType == .formSubmitted || a.navigationType == .formResubmitted) {
+            links.clear()
+        }
+        if service.isBrowserLink(url) {
+            reply(.cancel)
+            if !blank && (authenticating || view !== web) {loginProblem("인증 경로를 확인해 주세요 (A1)",at:view)}
+            else {routeExternal(a,in:view,blank:blank)}
+            return
+        }
         if a.shouldPerformDownload && view===web && service.isFileURL(url) && a.sourceFrame.securityOrigin.host==service.domain {
             reply(.download);return
         }
         if view===web && service.isFileURL(url) && url.host != service.domain && a.navigationType == .linkActivated && a.sourceFrame.securityOrigin.host==service.domain {
             reply(.download);return
         }
-        switch service.destination(url) {
+        let destination=service.destination(url)
+        switch destination {
         case .service,.authentication:
             if a.shouldPerformDownload {reply(.cancel);notify?("파일 저장은 원래 대화를 브라우저에서 열어 진행해 주세요");return}
+            if view===web {
+                if destination == .authentication || url.isLoginCallback ||
+                    (a.request.httpMethod ?? "GET") != "GET" {links.clear()}
+                else if a.navigationType == .linkActivated && a.sourceFrame.isMainFrame && !authenticating {
+                    links.followServiceLink()
+                }
+            }
             reply(.allow)
         case .outside:
+            links.clear()
             reply(.cancel)
             if authenticating || view !== web {
                 loginProblem("인증 경로를 확인해 주세요 (A1)",at:view)
-            } else if a.navigationType == .linkActivated,a.sourceFrame.isMainFrame,url.scheme=="https",!url.isLoginCallback {
-                NSWorkspace.shared.open(url)
             } else {notify?("지원하지 않는 외부 주소입니다")}
         case .blocked:
+            links.clear()
             reply(.cancel)
             if authenticating {loginProblem("지원하지 않는 인증 방식입니다 (A2)",at:view)}
             else {notify?("이 창에서는 해당 경로를 열 수 없습니다")}
@@ -254,6 +293,12 @@ final class WebPane:PaintView, WKNavigationDelegate, WKUIDelegate, NSWindowDeleg
             let disposition=(response.response as? HTTPURLResponse)?.value(forHTTPHeaderField:"Content-Disposition")?.lowercased() ?? ""
             if view===web && service.isFileURL(u) && (!response.canShowMIMEType || disposition.contains("attachment")) {
                 reply(.download);return
+            }
+            if view===web, service.isBrowserLink(u),links.consumeRedirect(),
+               authPanel==nil,web.window != nil {
+                reply(.cancel)
+                handOff(u)
+                return
             }
             let target=service.destination(u)
             if target == .outside || target == .blocked || !response.canShowMIMEType {
@@ -272,7 +317,7 @@ final class WebPane:PaintView, WKNavigationDelegate, WKUIDelegate, NSWindowDeleg
     }
     func webView(_ view:WKWebView,didCommit n:WKNavigation!){
         if view===authView {authPanel?.title=view.url?.host ?? service.name}
-        if view===web {update()}
+        if view===web {links.clear();update()}
     }
     func webView(_ view:WKWebView,didFinish n:WKNavigation!){
         if view !== web {
@@ -301,6 +346,7 @@ final class WebPane:PaintView, WKNavigationDelegate, WKUIDelegate, NSWindowDeleg
         authBar.isHidden=true;authLabel.stringValue="";authLabel.toolTip=nil;needsLayout=true
     }
     func failed(_ view:WKWebView,_ err:Error){
+        if view===web {links.endNavigation()}
         let e=err as NSError
         if e.domain==NSURLErrorDomain && e.code==NSURLErrorCancelled {return}
         if e.domain=="WebKitErrorDomain" && e.code==102 {
@@ -320,15 +366,24 @@ final class WebPane:PaintView, WKNavigationDelegate, WKUIDelegate, NSWindowDeleg
     func webView(_ view:WKWebView,createWebViewWith config:WKWebViewConfiguration,for a:WKNavigationAction,windowFeatures:WKWindowFeatures)->WKWebView? {
         guard view===web || view===authView else {return nil}
         guard let u=a.request.url else{return nil}
+        if service.isBrowserLink(u) {
+            routeExternal(a,in:view)
+            return nil
+        }
         let destination=service.destination(u)
         guard destination == .authentication || destination == .service || u.absoluteString=="about:blank" else {
             if authenticating {loginProblem("허용되지 않은 창 요청",at:view)}
             return nil
         }
         if view===web && destination == .service && a.navigationType == .linkActivated && !authenticating {
+            if a.sourceFrame.isMainFrame && !u.isLoginCallback {links.followServiceLink()}
             view.load(a.request);return nil
         }
-        return createPopup(parent:view,configuration:config)
+        let blank = u.absoluteString=="about:blank" && view===web && !authenticating && a.sourceFrame.isMainFrame
+        if !blank {links.clear()}
+        let child=createPopup(parent:view,configuration:config)
+        if let child,blank {links.registerBlank(child)}
+        return child
     }
     func createPopup(parent:WKWebView,configuration config:WKWebViewConfiguration)->WKWebView?{
         if parent===web,let panel=authPanel {
@@ -391,6 +446,7 @@ final class WebPane:PaintView, WKNavigationDelegate, WKUIDelegate, NSWindowDeleg
         decisionHandler(view===web && origin.host==service.domain && type == .microphone && window?.isKeyWindow==true ? .prompt : .deny)
     }
     func releaseResources(){
+        links.clear()
         observing=nil;locationObservation=nil;authPanel?.close()
         web.navigationDelegate=nil;web.uiDelegate=nil;web.stopLoading()
         if service == .chatGPT {web.configuration.userContentController.removeScriptMessageHandler(forName:"mandooMode",contentWorld:Self.client)}
@@ -434,15 +490,5 @@ extension WebPane: WKDownloadDelegate {
     func download(_ d:WKDownload,didFailWithError error:Error,resumeData:Data?){
         downloads[ObjectIdentifier(d)]=nil
         if (error as NSError).code != NSURLErrorCancelled{notify?("파일을 저장하지 못했습니다")}
-    }
-}
-
-private extension URL {
-    var isLoginCallback:Bool {
-        let keys=Set(["code","id_token","token","access_token","state","client_id","redirect_uri","session_state","sso","samlresponse","ticket"])
-        let query=URLComponents(url:self,resolvingAgainstBaseURL:false)?.queryItems ?? []
-        return query.contains{keys.contains($0.name.lowercased())} ||
-            (fragment?.lowercased().contains("token=") == true) ||
-            path.lowercased().contains("/callback")
     }
 }

@@ -9,7 +9,7 @@ extension WebPane {
     if (location.origin !== 'https://chatgpt.com' || document.hidden ||
         !['guest','standard','chat'].includes(window.mandooModeCheck?.())) return null;
     const editors = Array.from(document.querySelectorAll(
-        '#prompt-textarea,#mobile-composer-prompt,[data-mobile-composer-prompt],form[data-chatgpt-composer] [contenteditable=true],form[data-chatgpt-composer] textarea'
+        '#prompt-textarea,#mobile-composer-prompt,[data-mobile-composer-prompt],form[data-chatgpt-composer] [contenteditable=true],form[data-chatgpt-composer] textarea,form[data-thread-find-composer="true"] .ProseMirror[contenteditable=true][role=textbox]'
     )).filter(el => (el.isContentEditable || el instanceof HTMLTextAreaElement) &&
         !el.closest('aside,nav,article,[hidden],[inert],[aria-hidden=true],form[data-auth-provider],[role=dialog]') &&
         el.getClientRects().length && getComputedStyle(el).visibility==='visible');

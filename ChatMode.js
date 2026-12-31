@@ -36,14 +36,34 @@
   }
   // The thread finder attribute also appears on ordinary Chat forms. An
   // absent Chat attribute or a different editor elsewhere is not a mode switch.
-  const restricted = [
+  const explicitRestriction = [
     '[data-codex-composer]:not([data-codex-composer="false" i],[data-codex-composer="0"])',
     '[data-work-composer]:not([data-work-composer="false" i],[data-work-composer="0"])',
     '[data-testid="codex-composer"]','[data-testid="codex-task-input"]',
-    'form[data-mode="work" i]', 'form[data-mode="codex" i]',
-    '[data-composer-mode="work" i]', '[data-composer-mode="codex" i]'
+    ':is(form,textarea,[role=textbox],[contenteditable=true],.ProseMirror):is([data-mode="work" i],[data-mode="codex" i])',
+    '[data-composer-mode="codex" i]'
   ].join(',');
-  const chatEditor = 'form[data-chatgpt-composer]:not([data-chatgpt-composer=false]),#prompt-textarea,#mobile-composer-prompt,[data-mobile-composer-prompt]';
+  const workHint = '[data-composer-mode="work" i]';
+  const restricted = [explicitRestriction,workHint].join(',');
+  const chatEditor = [
+    'form[data-chatgpt-composer]:not([data-chatgpt-composer=false])',
+    '#prompt-textarea','#mobile-composer-prompt','[data-mobile-composer-prompt]',
+    'form[data-thread-find-composer="true"] .ProseMirror[contenteditable="true"][role="textbox"]'
+  ].join(',');
+  // The Chat home screen also offers Work suggestions. Their decorations
+  // may be nested in the button or placed immediately beside it.
+  const controls='input,textarea,form,[contenteditable="true"],[contenteditable="plaintext-only"],[role="textbox"],.ProseMirror,[data-testid="send-button"],#composer-submit-button';
+  function standaloneSuggestion(el) {
+    if (!el.matches(workHint) || el.matches(explicitRestriction) ||
+        el.closest(controls) || el.querySelector(controls) || selected(el)) return false;
+    let button=el.closest('button,[role="button"]');
+    if (!button && el.tagName==='DIV' && el.parentElement?.childElementCount===2 &&
+        el.previousElementSibling?.matches('button[data-composer-mode="work" i][data-state="closed"]')) {
+      button=el.previousElementSibling;
+    }
+    return !!button && !button.form && !button.closest('form,[form]') &&
+      !selected(button) && !button.closest(controls) && !button.querySelector(controls);
+  }
   const guest = 'form[data-logged-out]:not([data-logged-out=false])';
   const restrictedEditor = target => {
     if (target.closest(restricted)) return true;
@@ -74,7 +94,7 @@
     // page to be unambiguous, even when a secondary task panel is open.
     // A direct event only needs the gate for its own form, not the page's UI label.
     if (target) return restrictedEditor(target) ? 'blocked' : 'allowed';
-    if ([...document.querySelectorAll(restricted)].some(visible)) {
+    if ([...document.querySelectorAll(restricted)].some(e=>!standaloneSuggestion(e) && visible(e))) {
       // A mixed page may still accept manual input. Keep shared sends blocked.
       if (auto && [...document.querySelectorAll(chatEditor)].some(e=>visible(e) && !restrictedEditor(e))) return 'neutral';
       return 'blocked';
@@ -154,7 +174,7 @@
         case 'aria-hidden': case 'inert': case 'hidden':
           return containsMarker(el) || (el.matches(choice) && !!el.closest(picker) && eitherMode(el));
         case 'data-mode': case 'data-logged-out':
-          return el.tagName === 'FORM';
+          return el.matches('form,textarea,[role=textbox],[contenteditable=true],.ProseMirror');
         default:
           return true;
       }
@@ -176,7 +196,7 @@
     }).observe(document,{subtree:true,childList:true,attributes:true,attributeOldValue:true,attributeFilter:[
       'aria-pressed','aria-selected','aria-checked','data-state','data-chatgpt-composer',
       'data-mode','data-composer-mode','data-work-composer','data-codex-composer',
-      'data-mobile-composer-prompt','data-logged-out','aria-hidden','hidden','inert'
+      'data-mobile-composer-prompt','data-thread-find-composer','data-logged-out','aria-hidden','hidden','inert'
     ]});
     change();
   }

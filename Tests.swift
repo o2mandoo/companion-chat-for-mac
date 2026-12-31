@@ -41,6 +41,30 @@ import Darwin
             _=await until(6000){!p.web.isLoading && p.web.url?.host==service.domain}
             await wait(270)
         }
+        @MainActor func checkChatHomeDraft() async {
+            let pane=app.pane(.chatGPT)
+            guard app.testing, !pane.web.configuration.websiteDataStore.isPersistent else {
+                check(false,"Chat home requires an offline test pane");return
+            }
+            let card="<div><button data-composer-mode='work' data-state='closed'>Suggestion</button><div data-composer-mode='work'></div></div>"
+            for work in [false,true] {
+                let marker=UUID().uuidString
+                await fixture(.chatGPT,"""
+                <main id='\(marker)'><form data-thread-find-composer='true' \(work ? "data-composer-mode='work'" : "")>
+                <div class='ProseMirror' contenteditable='true' role='textbox'><p><br></p></div>
+                </form><section>\(String(repeating:card,count:3))</section></main>
+                """)
+                guard await inspect(pane,"document.querySelector('main')?.id")==marker else {
+                    check(false,"Chat home fixture loaded");return
+                }
+                check(pane.mode == (work ? "blocked":"standard"),work ? "Work form blocked":"Work suggestions outside ordinary Chat")
+                let result:String=await withCheckedContinuation { c in pane.put("채팅 초안"){c.resume(returning:$0)} }
+                let text=await inspect(pane,"document.querySelector('form .ProseMirror').textContent")
+                check(work ? (["busy","blocked"].contains(result) && text.isEmpty) : (result=="filled" && text=="채팅 초안"),
+                      work ? "no draft in Work form":"draft in ID-less Chat editor")
+                check(await inspect(pane,"sends")=="0","Chat home draft never submits")
+            }
+        }
         @MainActor func footprintMB() -> Int {
             var info=task_vm_info_data_t()
             var size=mach_msg_type_number_t(MemoryLayout.size(ofValue:info)/4)
@@ -91,6 +115,7 @@ import Darwin
             fflush(stdout);exit(failures==0 ? 0:1)
         }
         if CommandLine.arguments.contains("--mode-only") {
+            await checkChatHomeDraft()
             await runChatModeChecks(app,check:check)
             print("Chat mode checks",count,"failures",failures)
             fflush(stdout)
@@ -262,6 +287,7 @@ import Darwin
         app.configure(Service.allCases,.single)
         app.togglePin();check(app.panel.level == .normal,"unpin");app.togglePin()
         app.setLayout(.single);app.select(.chatGPT)
+        await checkChatHomeDraft()
         await runChatModeChecks(app,check:check)
         let toggles="""
         <div role='group' aria-label='Composer mode'>

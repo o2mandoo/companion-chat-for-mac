@@ -51,7 +51,12 @@
       'main [data-lexical-editor="true"][role="textbox"][contenteditable="true"]'
     ].join(','),
     'gena.kr': 'form textarea[aria-label="메시지 입력"]',
-    'chatgpt.com': '#prompt-textarea, #mobile-composer-prompt, [data-mobile-composer-prompt], form[data-chatgpt-composer] .ProseMirror, form[data-chatgpt-composer] textarea, form[data-chatgpt-composer] [contenteditable="true"]',
+    'chatgpt.com': [
+      '#prompt-textarea', '#mobile-composer-prompt', '[data-mobile-composer-prompt]',
+      'form[data-chatgpt-composer] .ProseMirror', 'form[data-chatgpt-composer] textarea',
+      'form[data-chatgpt-composer] [contenteditable="true"]',
+      'form[data-thread-find-composer="true"] .ProseMirror[contenteditable="true"][role="textbox"]'
+    ].join(','),
     'claude.ai': [
       '[data-testid="chat-input"]', '[data-testid="chat-input"] [contenteditable="true"]',
       '[data-testid="chat-input"] textarea', '[data-testid="chat-input-container"] .ProseMirror',

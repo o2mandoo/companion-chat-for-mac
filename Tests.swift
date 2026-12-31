@@ -742,8 +742,11 @@ import Darwin
     // Use the same protected pages and check only the intended service sees it.
     let first="단독 입력 시험"
     let followup="다음 질문을 작성 중입니다"
-    app.configure(Service.allCases,.single)
+    // Keep the destination attached when leaving comparison. Exercise actual
+    // detach/reattach transitions only after the two delivery checks below.
     app.select(.chatGPT)
+    let destination=app.pane(.chatGPT).web
+    app.configure(Service.allCases,.single)
     let normalFrame=app.panel.frame
     app.sharedEditor.entry.string="공통 초안"
     let singleKey=NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:.command,
@@ -754,14 +757,6 @@ import Darwin
     check(app.panel.frame==normalFrame && single.entry.string.isEmpty && single.entry.undoManager !== app.sharedEditor.entry.undoManager,"native editor uses separate draft and undo history")
     single.entry.string=first
     let generation=single.entry.generation
-    app.hide();app.show()
-    check(app.panel.firstResponder===single.entry && single.entry.string==first,"native focus and draft survive hide and show")
-    app.select(.grok)
-    app.toggleQuickEditor()
-    check(app.strip !== single && app.strip.targets == [.grok] && app.strip.entry.string.isEmpty,"native separate Grok draft")
-    app.strip.entry.string=followup
-    app.select(.chatGPT);app.toggleQuickEditor()
-    check(app.strip===single && single.entry.string==first && app.sharedEditor.entry.string=="공통 초안","native switch restores only matching draft")
     single.selectAllTargets()
     single.toggle(.grok)
     single.toggle(.chatGPT)
@@ -779,16 +774,45 @@ import Darwin
         }
     }
     app.showActions(false)
+    app.root.layoutSubtreeIfNeeded()
     for s in [Service.chatGPT,.grok] {
         guard await read(s,"(()=>{clearDraft();window.clicks=0;window.submits=0;return true})()")=="true" else {check(false,"native offline fixture");return}
     }
-    // WebKit reports visibility transitions asynchronously after detach/attach.
-    // Wait for the destination to settle, exactly as after typing a real question.
-    _=await read(.chatGPT,"(()=>{window.lastVisibility=performance.now();document.addEventListener('visibilitychange',()=>window.lastVisibility=performance.now());return true})()")
-    let stableEnd=Date().addingTimeInterval(3)
-    while Date()<stableEnd {
-        if await read(.chatGPT,"!document.hidden && performance.now()-lastVisibility>400")=="true" {break}
+    // Check the actual offline document, not just the native window. A transparent
+    // test panel can stay occluded. A visibility transition, even a round trip
+    // between samples, restarts the quiet period. Never retry an Enter or click.
+    guard await read(.chatGPT,"""
+    (() => {
+        const mark = () => { window.lastVisibility = performance.now(); };
+        document.addEventListener('visibilitychange', mark);
+        mark();
+        return true;
+    })()
+    """) == "true" else {check(false,"native visibility observer installed");return}
+    let settled = """
+    (() => {
+        if (document.readyState !== 'complete' || performance.now()-window.lastVisibility < 500 ||
+            !editor.isConnected || valueOfDraft() !== '' || window.clicks || window.submits) return false;
+        const button = editor.form?.querySelector('[data-testid="send-button"]');
+        if (!button || button.disabled) return false;
+        const rect = button.getBoundingClientRect();
+        return button.contains(document.elementFromPoint(rect.left + rect.width/2,rect.top + rect.height/2));
+    })()
+    """
+    let stableEnd=ProcessInfo.processInfo.systemUptime + 5
+    var stable=false
+    while ProcessInfo.processInfo.systemUptime < stableEnd {
+        if await read(.chatGPT,settled)=="true" {
+            stable=true
+            break
+        }
         await pause()
+    }
+    guard stable, app.focused?.web === destination, destination.window === app.panel,
+          !destination.isLoading, !destination.isHiddenOrHasHiddenAncestor,
+          app.panel.firstResponder === single.entry, app.strip === single, !app.pendingDraft else {
+        check(false,"native offline destination stable before Enter")
+        return
     }
     single.entry.keyDown(with:key())
     check(app.pendingDraft && single.entry.isEditable && !single.send.isEnabled && !single.apply.isEnabled,"native user can type while sending")
@@ -814,6 +838,14 @@ import Darwin
     while app.pendingDraft && Date()<cancelEnd {await pause()}
     let clicksAfterCancel=await read(.chatGPT,"window.clicks")
     check(!app.pendingDraft && single.entry.string==followup && clicksAfterCancel=="0","native visibility change protects draft without a duplicate send")
+    app.hide();app.show()
+    check(app.panel.firstResponder===single.entry && single.entry.string==followup,"native focus and draft survive hide and show")
+    app.select(.grok)
+    app.toggleQuickEditor()
+    check(app.strip !== single && app.strip.targets == [.grok] && app.strip.entry.string.isEmpty,"native separate Grok draft")
+    app.strip.entry.string=first
+    app.select(.chatGPT);app.toggleQuickEditor()
+    check(app.strip===single && single.entry.string==followup && app.sharedEditor.entry.string=="공통 초안","native switch restores only matching draft")
     single.entry.string=""
     app.toggleQuickEditor()
     app.sharedEditor.entry.string=""

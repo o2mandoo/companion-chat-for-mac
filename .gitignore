@@ -28,3 +28,8 @@ xcuserdata/
 *.db
 *.cookies
 *.binarycookies
+
+# Allow only the curated public demo images. Keep local screenshots private.
+!/docs/screenshots/compare.png
+!/docs/screenshots/quick-input.png
+!/docs/screenshots/tabs.png

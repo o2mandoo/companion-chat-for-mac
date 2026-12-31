@@ -2,23 +2,49 @@
 
 [한국어](README.ko.md) | English
 
-Press **⌃⌥⌘Space** to show a floating chat window. Press it again to hide the window and return to your previous app. Mandoo Chat 1.7.2 uses Swift, AppKit and WebKit on Apple silicon Macs running macOS 14 or later. The interface is in Korean.
+**Ask once, compare answers side by side, then get back to your work.**
 
-## Get started
+Press **⌃⌥⌘Space** to bring a floating chat window over your current app. Press it again to return. Mandoo opens the web accounts you already use, with no API keys required.
 
-1. Open a tab and sign in on the provider’s website. You can use your existing account and subscription. Mandoo needs no API keys and does not import browser profiles.
-2. Click **+** or press **⇧⌘S** to manage tabs. The initial six are ChatGPT, Grok, Gemini, Claude, Codex Cloud and GenA. Enable Perplexity or Kimi here. Select up to **nine** tabs and save with **탭으로 보기** for one at a time or **나란히 보기** for two or more side by side.
-3. Drag tabs to reorder them. Right-click a tab to hide it. Mandoo remembers the order and visibility.
+![ChatGPT and Claude panes show two sample approaches to shortening a weekly meeting, with one follow-up ready for both](docs/screenshots/compare.png)
+
+*Captured from a build of the public source. The tabs and editors are Mandoo’s actual UI. The web panes display local examples written for this demo. No private chats or live model responses are shown.*
+
+## Build and launch
+
+Version 1.7.2 runs on Apple silicon Macs with macOS 14 or later. The UI is in Korean. Install Apple’s Command Line Tools, then run these commands in Terminal.
+
+```sh
+git clone https://github.com/o2mandoo/mandoo.git
+cd mandoo
+./build.sh
+open "build/Mandoo Chat.app"
+```
+
+Mandoo uses Swift, AppKit and WebKit. The build uses ad hoc signing and no third-party packages. A public checkout uses SF Symbols and initials for tab icons.
+
+## Compare two answers, then follow up in one tab
+
+1. Press **⇧⌘S**, select just ChatGPT and Claude, then click **나란히 보기** (side by side). Sign in on each website.
+2. Press **⇧⌘E** and type “How can we shorten our weekly meeting from 60 minutes to 30?” Check both recipients and press **⇧⌘Return** to review before sending.
+3. Choose the tab with the answer you want to develop. Press **⌘L** and ask “Can you turn this into a two-sentence invitation?” Press **Return** to send the follow-up to that tab only.
+
+| **⌘L** Write to one tab | **⇧⌘S** Organize tabs |
+| --- | --- |
+| <img src="docs/screenshots/quick-input.png" alt="A local sample chat with the native Mac editor targeting only ChatGPT" width="380"> | <img src="docs/screenshots/tabs.png" alt="Tab manager with visibility, ordering and website controls" width="380"> |
+
+## Window and tabs
+
+Mandoo stays above other apps by default and follows you across Mac desktops. Press **⇧⌘P** to toggle always on top.
+
+- Click **+** or press **⇧⌘S** to manage tabs. The initial six are ChatGPT, Grok, Gemini, Claude, Codex Cloud and GenA. Enable Perplexity or Kimi here. Select up to **nine** tabs and save with **탭으로 보기** for one at a time or **나란히 보기** for two or more side by side.
+- Drag tabs to reorder them. Right-click a tab to hide it. Mandoo remembers the order and visibility.
 
 **To move the window**, hold the left mouse button on a blank part of the chat background and drag at least 5 points. This gesture skips sign-in pages, text, interactive elements and areas it cannot identify as blank. It is on by default. Toggle it under **… → 채팅 여백 드래그로 창 이동**. You can always drag the top center handle or hold **⌥** while dragging inside the window.
 
 The **bottom toolbar** appears when the pointer enters the bottom 10 points of the window and hides when you move away. To keep it visible, open **…** or right-click the menu bar icon and enable **하단 도구 막대 항상 표시**. This setting is separate from keeping the window above other apps.
 
 If the global shortcut is busy, Mandoo tries **⌃⌥⌘A** and retries the preferred shortcut periodically. Click the menu bar icon to show or hide the window. Right-click to see the active shortcut.
-
-## Check typing in the ChatGPT web editor
-
-Choose **… → ChatGPT 입력 지연 확인 → 15초 측정 시작** and type into the original web editor for 15 seconds. No message needs to be sent. The menu shows the last 95th percentile time for each interval from `beforeinput` to `input` and from `input` to the next animation frame callback. These intervals exclude physical keyboard and operating system input latency and do not measure completed screen presentation. This optional check reads no keys or text and stores only a summary in memory. It writes no logs and sends no data.
 
 ## Type in a native Mac editor
 
@@ -52,7 +78,7 @@ The trash button removes the entry after you save and confirm. **Removal closes 
 
 ## Sessions and network activity
 
-- The eight built-in services share an app-specific WebKit profile by default. **로그인 프로필** lets you separate GenA or isolate each service. Changing profiles reopens affected pages without merging stored data. Save drafts first.
+- Mandoo does not import browser profiles. The eight built-in services share an app-specific WebKit profile by default. **로그인 프로필** lets you separate GenA or isolate each service. Changing profiles reopens affected pages without merging stored data. Save drafts first.
 - Mandoo loads a website when its pane is first displayed. Comparison view loads every displayed pane. The websites communicate with their own servers and may load third-party resources. Mandoo runs no chat relay. External web links clicked in chat open in the default Mac browser, including links requesting a new window. Mandoo keeps the chat in place and handles sign-in windows and supported downloads separately.
 - Hiding the window or switching tabs detaches inactive web views for reuse. WebKit throttles them, but network requests can continue. With **빈 탭 자동 정리** enabled, Mandoo can release an untouched, detached start page it recognizes as empty after about eight minutes or under memory pressure.
 - **백그라운드 탭 닫기…** closes eligible background views after confirmation. Manual cleanup, reloading, quitting or an expired session can lose unsent drafts and temporary conversations.
@@ -71,18 +97,13 @@ The trash button removes the entry after you save and confirm. **Removal closes 
 | ⌘W / ⌘Q | Hide the window / quit |
 | ⌘/ | Show shortcuts |
 
-## Build and check
+## Check typing in the ChatGPT web editor
 
-With Apple’s Command Line Tools installed, run these commands from the repository root.
+Choose **… → ChatGPT 입력 지연 확인 → 15초 측정 시작** and type into the original web editor for 15 seconds. No message needs to be sent. The menu shows the last 95th percentile time for each interval from `beforeinput` to `input` and from `input` to the next animation frame callback. These intervals exclude physical keyboard and operating system input latency and do not measure completed screen presentation. This optional check reads no keys or text and stores only a summary in memory. It writes no logs and sends no data.
 
-```sh
-./build.sh
-open "build/Mandoo Chat.app"
-```
+## Run the checks
 
-The build uses the macOS SDK, ad hoc signing and no third-party packages. A clean checkout uses SF Symbols and initials for services. Optional local logos are excluded from the repository.
-
-Run the checks in a logged-in macOS desktop session.
+From the repository root in a logged-in macOS desktop session, run the following commands.
 
 ```sh
 ./build.sh "$PWD/build" --check
@@ -92,5 +113,7 @@ Run the checks in a logged-in macOS desktop session.
 Append `--latency` to compare a plain WebKit view with Mandoo using the same offline editor. Append `--typing-only` to the last command to measure document searches and geometry reads during synthetic Korean editing. This measures app overhead and excludes live site rendering and physical keyboard latency.
 
 The checks use temporary WebKit profiles and local fixtures for sending. Adding `--live` to the last command also loads public service pages. It does not test signed-in accounts or send live questions.
+
+## License
 
 The source is available under the [MIT License](LICENSE). Mandoo is independent of the service providers. Their websites, trademarks and artwork belong to their respective owners.

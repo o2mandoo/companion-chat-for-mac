@@ -1,4 +1,4 @@
-# Mandoo Chat for Mac
+# Companion Chat for Mac
 
 [한국어](README.ko.md) | English
 
@@ -6,32 +6,32 @@
 
 Press **⌃⌥⌘Space** to bring a floating chat window over your current app. Press it again to return. Mandoo opens the web accounts you already use, with no API keys required.
 
-![ChatGPT and Claude panes show two sample approaches to shortening a weekly meeting, with one follow-up ready for both](docs/screenshots/compare.png)
+![Actual answers from ChatGPT, Grok and Gemini on cutting an hour-long meeting to 30 minutes, with a shared follow-up draft](docs/screenshots/compare.png)
 
-*Captured from a build of the public source. The tabs and editors are Mandoo’s actual UI. The web panes display local examples written for this demo. No private chats or live model responses are shown.*
+*We sent the same prompt once in a new, signed-in chat on each service. The screenshot shows the actual replies and an unsent follow-up in the shared editor. Personal profile details are hidden.*
 
 ## Build and launch
 
-Version 1.7.2 runs on Apple silicon Macs with macOS 14 or later. The UI is in Korean. Install Apple’s Command Line Tools, then run these commands in Terminal.
+The app is named **Mandoo Chat**. Version 1.7.3 runs on Apple silicon Macs with macOS 14 or later. The UI is in Korean. Install Apple’s Command Line Tools, then run these commands in Terminal.
 
 ```sh
-git clone https://github.com/o2mandoo/mandoo.git
-cd mandoo
+git clone https://github.com/o2mandoo/companion-chat-for-mac.git
+cd companion-chat-for-mac
 ./build.sh
 open "build/Mandoo Chat.app"
 ```
 
-Mandoo uses Swift, AppKit and WebKit. The build uses ad hoc signing and no third-party packages. A public checkout uses SF Symbols and initials for tab icons.
+Mandoo uses Swift, AppKit and WebKit. The build uses ad hoc signing and no third-party packages. The screenshots show optional local service icons. The repository excludes the logo files, so a standard build uses SF Symbols and initials.
 
-## Compare two answers, then follow up in one tab
+## Compare three answers, then follow up in one tab
 
-1. Press **⇧⌘S**, select just ChatGPT and Claude, then click **나란히 보기** (side by side). Sign in on each website.
-2. Press **⇧⌘E** and type “How can we shorten our weekly meeting from 60 minutes to 30?” Check both recipients and press **⇧⌘Return** to review before sending.
-3. Choose the tab with the answer you want to develop. Press **⌘L** and ask “Can you turn this into a two-sentence invitation?” Press **Return** to send the follow-up to that tab only.
+1. Press **⇧⌘S**, select ChatGPT, Grok and Gemini, then click **나란히 보기** (side by side). Sign in on each website.
+2. Press **⇧⌘E** and type “How can we cut an hour-long meeting to 30 minutes? Give three short, numbered tips.” Check the three recipients and press **⇧⌘Return** to review before sending.
+3. Choose the tab with the answer you want to develop. Press **⌘L** and ask “Can you draft a two-sentence note proposing this to the team?” Press **Return** to send the follow-up to that tab only.
 
 | **⌘L** Write to one tab | **⇧⌘S** Organize tabs |
 | --- | --- |
-| <img src="docs/screenshots/quick-input.png" alt="A local sample chat with the native Mac editor targeting only ChatGPT" width="380"> | <img src="docs/screenshots/tabs.png" alt="Tab manager with visibility, ordering and website controls" width="380"> |
+| <img src="docs/screenshots/quick-input.png" alt="A follow-up in the native Mac editor addressed only to ChatGPT" width="380"> | <img src="docs/screenshots/tabs.png" alt="Tab manager with visibility, ordering and website controls" width="380"> |
 
 ## Window and tabs
 

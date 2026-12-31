@@ -1,4 +1,4 @@
-# Mandoo Chat for Mac
+# Companion Chat for Mac
 
 [English](README.md) | 한국어
 
@@ -6,32 +6,32 @@
 
 **⌃⌥⌘Space**를 누르면 채팅 창이 뜨고, 다시 누르면 원래 작업으로 돌아갑니다. 각 서비스의 웹 계정을 그대로 쓰며 API 키는 필요 없습니다.
 
-![주간 회의를 30분으로 줄이는 방법에 대한 두 예시 답변과 ChatGPT, Claude에 보낼 공통 질문](docs/screenshots/compare.png)
+![1시간 회의를 30분으로 줄이는 방법을 묻고 ChatGPT, Grok, Gemini의 실제 답변을 나란히 비교하는 모습](docs/screenshots/compare.png)
 
-*공개 소스로 빌드한 앱에서 캡처했습니다. 탭과 입력창은 실제 Mandoo 화면입니다. 웹 영역은 기능 설명용으로 만든 로컬 예시이며 실제 사용자 대화나 서비스의 답변을 담지 않았습니다.*
+*로그인한 ChatGPT, Grok, Gemini의 새 대화에 같은 질문을 각각 한 번씩 보냈습니다. 세 서비스의 실제 답변과 하단의 미전송 후속 질문을 앱에서 캡처했습니다. 개인 프로필은 숨겼습니다.*
 
 ## 설치와 첫 실행
 
-버전 1.7.2는 Apple Silicon Mac과 macOS 14 이상에서 실행됩니다. 화면 언어는 한국어입니다. Apple 명령줄 개발 도구를 설치한 뒤 터미널에서 빌드하세요.
+설치되는 앱 이름은 **Mandoo Chat**입니다. 버전 1.7.3은 macOS 14 이상이 설치된 Apple Silicon Mac에서 실행됩니다. 화면 언어는 한국어입니다. Apple 명령줄 개발 도구를 설치한 뒤 터미널에서 빌드하세요.
 
 ```sh
-git clone https://github.com/o2mandoo/mandoo.git
-cd mandoo
+git clone https://github.com/o2mandoo/companion-chat-for-mac.git
+cd companion-chat-for-mac
 ./build.sh
 open "build/Mandoo Chat.app"
 ```
 
-Swift, AppKit, WebKit을 사용하며 외부 패키지 없이 로컬 임시 서명으로 빌드합니다. 공개 버전은 탭에 SF Symbols와 서비스 이름의 첫 글자를 사용합니다.
+Swift, AppKit, WebKit을 사용하며 외부 패키지 없이 로컬 임시 서명으로 빌드합니다. 이 페이지의 캡처에는 로컬에서 설정한 서비스 아이콘이 포함되어 있습니다. 저장소에는 로고 원본이 없으며, 기본 빌드는 SF Symbols와 서비스 이름의 첫 글자를 사용합니다.
 
-## 두 답변을 비교하고 한쪽에만 이어서 묻기
+## 세 답변을 비교하고 한 곳에만 이어서 묻기
 
-1. **⇧⌘S**를 누르고 ChatGPT와 Claude만 선택한 뒤 **나란히 보기**를 누르세요. 각 웹사이트에서 직접 로그인합니다.
-2. **⇧⌘E**로 공통 질문을 열고 “주간 회의를 60분에서 30분으로 줄이려면 어떻게 할까?”라고 입력하세요. **⇧⌘Enter**를 누르면 받는 서비스와 내용을 확인한 뒤 보낼 수 있습니다.
-3. 한쪽 답변만 이어서 다듬고 싶으면 해당 탭을 선택하고 **⌘L**을 누르세요. “팀에 보낼 안내문을 두 문장으로 써 줘”라고 입력한 뒤 **Enter**를 누르면 그 탭에만 전송을 요청합니다.
+1. **⇧⌘S**를 누르고 ChatGPT, Grok, Gemini 세 탭만 선택한 뒤 **나란히 보기**를 누르세요. 각 웹사이트에서 직접 로그인합니다.
+2. **⇧⌘E**로 공통 질문을 열고 “1시간 회의를 30분으로 줄일 방법은? 번호를 붙여 한 줄에 20자 이내로 딱 세 줄만 써 줘.”라고 입력하세요. **⇧⌘Enter**를 누르면 받는 서비스와 내용을 확인한 뒤 보낼 수 있습니다.
+3. 한쪽 답변만 이어서 다듬고 싶으면 해당 탭을 선택하고 **⌘L**을 누르세요. “이 방법을 팀에 제안하는 짧은 안내문을 두 문장으로 써 줘.”라고 입력한 뒤 **Enter**를 누르면 그 탭에만 전송을 요청합니다.
 
 | **⌘L** 빠른 입력 | **⇧⌘S** 탭 관리 |
 | --- | --- |
-| <img src="docs/screenshots/quick-input.png" alt="현재 ChatGPT 탭만 대상으로 지정한 Mac 입력창과 예시 대화" width="380"> | <img src="docs/screenshots/tabs.png" alt="탭 선택, 순서 변경, 웹사이트 추가를 지원하는 관리 창" width="380"> |
+| <img src="docs/screenshots/quick-input.png" alt="ChatGPT 한 곳에만 보낼 후속 질문을 맥 입력창에 작성한 모습" width="380"> | <img src="docs/screenshots/tabs.png" alt="탭 선택, 순서 변경, 웹사이트 추가를 지원하는 관리 창" width="380"> |
 
 ## 창과 탭 사용법
 

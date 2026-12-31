@@ -2,7 +2,7 @@
 
 [한국어](README.ko.md) | English
 
-Press **⌃⌥⌘Space** to show a floating chat window. Press it again to hide the window and return to your previous app. Mandoo Chat 1.6.2 uses Swift, AppKit and WebKit on Apple silicon Macs running macOS 14 or later. The interface is in Korean.
+Press **⌃⌥⌘Space** to show a floating chat window. Press it again to hide the window and return to your previous app. Mandoo Chat 1.7.0 uses Swift, AppKit and WebKit on Apple silicon Macs running macOS 14 or later. The interface is in Korean.
 
 ## Get started
 
@@ -15,6 +15,12 @@ Press **⌃⌥⌘Space** to show a floating chat window. Press it again to hide 
 The **bottom toolbar** appears when the pointer enters the bottom 10 points of the window and hides when you move away. To keep it visible, open **…** or right-click the menu bar icon and enable **하단 도구 막대 항상 표시**. This setting is separate from keeping the window above other apps.
 
 If the global shortcut is busy, Mandoo tries **⌃⌥⌘A** and retries the preferred shortcut periodically. Click the menu bar icon to show or hide the window. Right-click to see the active shortcut.
+
+## Type in a native Mac editor
+
+Press **⌘L** or click the pencil on the bottom toolbar. Your text stays in the Mac editor until you press **Return** to request a send or **⌘Return** to place a draft on the current site. Existing website drafts are protected. Press **Esc** to close the editor.
+
+Quick drafts are separate for each service and login profile, and kept in memory until you quit. Check the current conversation before sending, especially after changing conversations in a tab. You can start typing the next question while the first request is pending. Additional sends are disabled until it finishes. The same service limits below apply.
 
 ## Ask several services
 
@@ -53,6 +59,7 @@ The trash button removes the entry after you save and confirm. **Removal closes 
 | --- | --- |
 | ⌘1–9 | Select a visible tab by position |
 | ⇧⌘T | Restore recently hidden tabs |
+| ⌘L | Toggle quick input for the current tab |
 | ⌘N | Open the selected service’s start page |
 | ⇧⌘D | Toggle side-by-side view |
 | ⇧⌘M | Toggle the compact draft window |
@@ -77,6 +84,8 @@ Run the checks in a logged-in macOS desktop session.
 ./build.sh "$PWD/build" --check
 ./build/MandooChecks.app/Contents/MacOS/MandooChat
 ```
+
+Append `--typing-only` to the last command to measure document searches and geometry reads during synthetic Korean editing. This measures app overhead and excludes live site rendering and physical keyboard latency.
 
 The checks use temporary WebKit profiles and local fixtures for sending. Adding `--live` to the last command also loads public service pages. It does not test signed-in accounts or send live questions.
 

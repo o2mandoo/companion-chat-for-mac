@@ -41,7 +41,24 @@ final class MandooWindow: NSPanel {
         e.type == .leftMouseDown && e.modifierFlags.intersection([.command,.option,.control,.shift]) == .option &&
         e.clickCount==1 && attachedSheet==nil && !inLiveResize && contentView?.bounds.contains(e.locationInWindow)==true
     }
+    #if CHECK
+    // Exclude real pointer movement from scripted tests in the invisible panel.
+    private var scriptedMotion:NSEvent?
+    func sendTestMotion(_ event:NSEvent) {
+        scriptedMotion=event
+        defer {scriptedMotion=nil}
+        sendEvent(event)
+    }
+    #endif
     override func sendEvent(_ event:NSEvent) {
+        #if CHECK
+        if event.type == .mouseMoved && event !== scriptedMotion {return}
+        #endif
+        if event.type == .keyDown {
+            input?(event)
+            super.sendEvent(event)
+            return
+        }
         if event.type == .flagsChanged {
             showTabKeys?(event.modifierFlags.intersection([.command,.option,.control,.shift]) == .command)
         }
@@ -55,7 +72,7 @@ final class MandooWindow: NSPanel {
         // ChatWebView reports clicks after the drag recognizer has declined.
         // Moving the window from a different comparison pane must not select it.
         let webPress = event.type == .leftMouseDown && contentView?.hitTest(event.locationInWindow) is ChatWebView
-        if !webPress && [.mouseMoved,.keyDown,.leftMouseDown,.rightMouseDown].contains(event.type) {input?(event)}
+        if !webPress && (event.type == .mouseMoved || event.type == .leftMouseDown || event.type == .rightMouseDown) {input?(event)}
         super.sendEvent(event)
     }
     override func performKeyEquivalent(with event:NSEvent) -> Bool {
@@ -366,6 +383,34 @@ final class QuestionBox:NSTextView {
     enum ReturnAction {case send,newline,draft,review,none}
     var run:((ReturnAction)->Void)?
     var changed:(()->Void)?
+    private let draftUndo=UndoManager()
+    override var undoManager:UndoManager? {draftUndo}
+    private(set) var generation:UInt64 = 0
+    private var notifiedGeneration:UInt64 = 0
+    private var placeholderVisible=true
+    private static let placeholder=NSAttributedString(
+        string:"선택한 서비스에 보낼 질문을 입력하세요",
+        attributes:[.foregroundColor:NSColor.placeholderTextColor,.font:NSFont.systemFont(ofSize:14)])
+    private var placeholderRect:NSRect {
+        NSRect(x:14,y:11,width:max(0,bounds.width-14),height:ceil(Self.placeholder.size().height)+2)
+    }
+    // Count character edits, including paste, undo, IME replacements and direct string assignments.
+    // Selection and spelling/attribute changes leave the draft generation untouched.
+    var promptLabel:String? {didSet{needsDisplay=true}}
+    fileprivate func observeEdits() {
+        guard let storage=textStorage else{return}
+        NotificationCenter.default.addObserver(self,selector:#selector(processEdit(_:)),
+            name:NSTextStorage.didProcessEditingNotification,object:storage)
+    }
+    @objc private func processEdit(_ note:Notification) {
+        guard let storage=note.object as? NSTextStorage,storage.editedMask.contains(.editedCharacters) else{return}
+        generation &+= 1
+        let show=storage.length==0
+        if show != placeholderVisible {
+            placeholderVisible=show
+            setNeedsDisplay(placeholderRect)
+        }
+    }
     static func action(for e:NSEvent,composing:Bool)->ReturnAction {
         guard [36,76].contains(e.keyCode),!composing else{return .none}
         let flags=e.modifierFlags.intersection([.command,.shift,.option,.control])
@@ -376,6 +421,7 @@ final class QuestionBox:NSTextView {
         return .none
     }
     @discardableResult func handle(_ e:NSEvent)->Bool {
+        guard e.keyCode==36 || e.keyCode==76 else{return false}
         let action=Self.action(for:e,composing:hasMarkedText())
         guard action != .none else{return false}
         if !e.isARepeat {
@@ -393,11 +439,17 @@ final class QuestionBox:NSTextView {
     }
     override func draw(_ dirtyRect:NSRect){
         super.draw(dirtyRect)
-        if string.isEmpty && !hasMarkedText(){
-            ("선택한 서비스에 보낼 질문을 입력하세요" as NSString).draw(at:CGPoint(x:14,y:11),withAttributes:[.foregroundColor:NSColor.placeholderTextColor,.font:NSFont.systemFont(ofSize:14)])
-        }
+        guard placeholderVisible,!hasMarkedText(),dirtyRect.intersects(placeholderRect) else{return}
+        if let promptLabel {
+            (promptLabel as NSString).draw(at:placeholderRect.origin,withAttributes:Self.placeholder.attributes(at:0,effectiveRange:nil))
+        } else {Self.placeholder.draw(at:placeholderRect.origin)}
     }
-    override func didChangeText(){super.didChangeText();needsDisplay=true;changed?()}
+    override func didChangeText(){
+        super.didChangeText()
+        guard generation != notifiedGeneration else{return}
+        notifiedGeneration=generation
+        changed?()
+    }
 }
 final class ComposeStrip:PaintView {
     let entry=QuestionBox()
@@ -410,11 +462,26 @@ final class ComposeStrip:PaintView {
     let close=MandooButton("xmark",help:"공통 질문 닫기  Esc")
     let copyText=MandooButton("doc.on.doc",help:"질문 복사")
     let line=PaintView(Theme.hairline)
+    private(set) var destination:Service?
+    private let directTitle=textLabel("",12,.semibold)
+    private let directMark=BrandIcon()
+    func configureDirect(_ service:Service) {
+        destination=service
+        directMark.service=service
+        directTitle.stringValue=service.name+"에만 입력"
+        directTitle.textColor = .labelColor
+        addSubview(directTitle);addSubview(directMark)
+        entry.promptLabel=service.name+"에 보낼 질문을 입력하세요"
+        entry.setAccessibilityLabel(service.name+" 빠른 입력")
+        close.toolTip="빠른 입력 닫기  Esc"
+        close.setAccessibilityLabel(close.toolTip!)
+        setRecipients([service])
+    }
     private var displayedTabs:[Service]=[]
     var recipients:[Service]=[]
     var toggles:[MandooButton]=[]
     var selection:Set<Service>=[]
-    var busy=false {didSet{updateTargets()}}
+    var busy=false {didSet{if busy != oldValue {updateTargets()}}}
     var targets:[Service] {recipients.filter{selection.contains($0)}}
     override init(_ color:NSColor = Theme.chrome){
         super.init(color)
@@ -425,6 +492,8 @@ final class ComposeStrip:PaintView {
         entry.isVerticallyResizable=true;entry.isHorizontallyResizable=false;entry.textContainer?.widthTracksTextView=true
         entry.autoresizingMask=[.width];entry.backgroundColor = .textBackgroundColor
         entry.textColor = .labelColor;entry.insertionPointColor = .labelColor
+        entry.isEditable=true
+        entry.observeEdits()
         scroller.hasVerticalScroller=true;scroller.autohidesScrollers=true;scroller.documentView=entry
         scroller.wantsLayer=true;scroller.layer?.cornerRadius=10;scroller.layer?.masksToBounds=true
         scroller.drawsBackground=true;scroller.layer?.borderWidth=1;scroller.layer?.borderColor=Theme.hairline.cgColor
@@ -459,16 +528,16 @@ final class ComposeStrip:PaintView {
     }
     required init?(coder:NSCoder){fatalError()}
     func resetResults(){
-        for b in toggles {b.result=nil}
+        for b in toggles where b.result != nil {b.result=nil}
     }
     func selectAllTargets(){
-        guard !busy else{return}
+        guard destination==nil,!busy else{return}
         let available=Set(recipients)
         selection=selection.isSuperset(of:available) ? []:available
         resetResults();updateTargets();window?.makeFirstResponder(entry)
     }
     func toggle(_ service:Service) {
-        guard !busy,service.canDraft,recipients.contains(service) else{return}
+        guard destination==nil,!busy,service.canDraft,recipients.contains(service) else{return}
         if selection.contains(service) {selection.remove(service)} else {selection.insert(service)}
         resetResults();updateTargets();window?.makeFirstResponder(entry)
     }
@@ -488,12 +557,12 @@ final class ComposeStrip:PaintView {
             selection=Set(value.filter{$0.canSend})
             if selection.isEmpty {selection=Set(value.filter{$0 != .codex || value.count==1})}
         }
-        for b in toggles {b.result=nil}
+        resetResults()
         updateTargets();needsLayout=true
     }
     func updateTargets(){
         for (s,b) in zip(Service.catalog(),toggles) {
-            b.isHidden = !recipients.contains(s)
+            b.isHidden = destination != nil || !recipients.contains(s)
             b.isChosen=selection.contains(s);b.isEnabled = !busy
             let value=b.isChosen ? "선택됨":"제외됨"
             b.setAccessibilityLabel(s.name+" "+value)
@@ -501,21 +570,27 @@ final class ComposeStrip:PaintView {
                 b.toolTip=s.name+"  "+value+"  ⌥"+String((displayedTabs.firstIndex(of:s) ?? 0)+1)+(!s.canSend ? "  초안만 지원":"")
             }
         }
-        apply.isEnabled = !busy && !targets.isEmpty
-        send.isEnabled = !busy && targets.contains{$0.canSend}
+        let chosen=targets
+        let n=chosen.filter{$0.canSend}.count
+        apply.isEnabled = !busy && !chosen.isEmpty
+        send.isEnabled = !busy && n>0
         close.isEnabled = !busy
-        entry.isEditable = !busy
-        let n=targets.filter{$0.canSend}.count
+        // Delivery uses a snapshot. Keep typing and marked text active while destinations are locked.
+        info.isHidden = destination != nil
         info.isEnabled = !busy && !recipients.isEmpty
-        info.caption=(!recipients.isEmpty && targets.count==recipients.count) ? "전체 해제":"전체 선택"
+        info.caption=(!recipients.isEmpty && chosen.count==recipients.count) ? "전체 해제":"전체 선택"
         info.setAccessibilityLabel(info.caption)
         send.caption=busy ? "처리 중":n==0 ? "보내기":"\(n)곳에 보내기"
-        if recipients.isEmpty {detail.stringValue="복사 후 사이트에 직접 붙여 넣으세요"}
-        else if busy {detail.stringValue="처리 중…"}
-        else if targets.isEmpty {detail.stringValue="대상을 선택하세요"}
-        else if targets.contains(where:{!$0.canSend}) {detail.stringValue="초안 전용 서비스는 직접 전송하세요"}
+        if let s=destination,!busy {
+            send.caption=s.canSend ? "보내기":"직접 전송"
+            detail.stringValue=s.canSend ? "↩ 전송     ⇧↩ 줄바꿈" : "⌘↩ 초안 입력 후 사이트에서 전송"
+        }
+        else if recipients.isEmpty {detail.stringValue="복사 후 사이트에 직접 붙여 넣으세요"}
+        else if busy {detail.stringValue="처리 중에도 입력할 수 있습니다"}
+        else if chosen.isEmpty {detail.stringValue="대상을 선택하세요"}
+        else if n<chosen.count {detail.stringValue="초안 전용 서비스는 직접 전송하세요"}
         else {detail.stringValue="↩ 바로 전송     ⇧↩ 줄바꿈"}
-        detail.toolTip=targets.map{$0.name}.joined(separator:", ")
+        detail.toolTip=chosen.map{$0.name}.joined(separator:", ")
         send.setAccessibilityLabel(send.caption+"   ↩")
     }
     override func layout(){
@@ -524,6 +599,10 @@ final class ComposeStrip:PaintView {
         guard w>290,h>=110 else{return}
         line.frame=NSRect(x:0,y:h-1,width:w,height:1)
         info.frame=NSRect(x:11,y:h-36,width:67,height:28)
+        if destination != nil {
+            directMark.frame=NSRect(x:13,y:h-33,width:22,height:22)
+            directTitle.frame=NSRect(x:41,y:h-32,width:w-122,height:20)
+        }
         let cell=min(82,floor((w-164)/CGFloat(max(1,recipients.count))))
         for (i,s) in recipients.enumerated() {
             toggles[s.rawValue].frame=NSRect(x:82+cell*CGFloat(i),y:h-36,width:cell-3,height:28)
@@ -541,7 +620,7 @@ final class ShortcutCard:NSViewController {
     var hotKey=""
     override func loadView(){
         let rows=[("창 표시 및 숨기기",hotKey),("창 어디서나 이동","⌥ 드래그"),("탭 번호 보기","⌘ 누르기"),("서비스 전환",services.count==1 ? "⌘1":"⌘1 – ⌘"+String(services.count)),
-            ("탭 관리","⇧⌘S"),("선택한 탭 이동","⌃⇧⌘← / →"),("숨긴 탭 복원","⇧⌘T"),("한 화면 / 나란히 보기","⇧⌘D"),("공통 질문 열기","⇧⌘E"),("선택한 입력란에 초안 넣기","⌘↩"),
+            ("탭 관리","⇧⌘S"),("선택한 탭 이동","⌃⇧⌘← / →"),("숨긴 탭 복원","⇧⌘T"),("한 화면 / 나란히 보기","⇧⌘D"),("현재 탭 빠른 입력","⌘L"),("공통 질문 열기","⇧⌘E"),("선택한 입력란에 초안 넣기","⌘↩"),
             ("선택한 채팅에 바로 전송","↩"),("줄바꿈","⇧↩"),("공통 질문 대상 전환","⌥1 – 9"),("미리 보고 전송","⇧⌘↩"),("새 채팅","⌘N"),("빠른 초안으로 접기","⇧⌘M"),("항상 위에 고정","⇧⌘P"),
             ("공통 질문 닫기","Esc"),("단축키 보기","⌘/")]
         let pane=PaintView(Theme.chrome)

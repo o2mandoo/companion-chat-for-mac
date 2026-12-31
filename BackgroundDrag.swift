@@ -64,7 +64,7 @@ final class BackgroundDrag: NSGestureRecognizer {
             self.decline()
         }
         deadline = timeout
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.085, execute: timeout)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.044, execute: timeout)
         pane.testBackground(at: point) { [weak self, weak event, weak pane] blank in
             guard let self, let event, self.press === event, self.state == .possible else {return}
             self.deadline?.cancel()
@@ -96,6 +96,11 @@ final class BackgroundDrag: NSGestureRecognizer {
         window.performDrag(with: down)
         #endif
     }
+    override func keyDown(with event: NSEvent) {
+        // Release a pending click as soon as typing starts.
+        if press != nil {decline()}
+        super.keyDown(with: event)
+    }
     override func mouseUp(with event: NSEvent) {
         super.mouseUp(with: event)
         decline()
@@ -126,10 +131,6 @@ extension WebPane {
 
     private static let hitTestScript = #"""
     if (window !== window.top || location.protocol !== 'https:' || document.fullscreenElement) return false;
-    // A dormant dialog elsewhere in the page must not disable the entire background.
-    for (const input of document.querySelectorAll('input[type="password"],input[type="email"],input[autocomplete="username"],input[autocomplete="one-time-code"]')) {
-        if (input.getClientRects().length && getComputedStyle(input).visibility === 'visible') return false;
-    }
     const x = xFraction * innerWidth, y = yFraction * innerHeight;
     const el = document.elementFromPoint(x,y);
     if (!el || el.shadowRoot || el.isContentEditable ||
@@ -140,6 +141,7 @@ extension WebPane {
         const rect = el.getBoundingClientRect();
         if (!el.matches('dialog[open]') || rect.width < innerWidth - 1 || rect.height < innerHeight - 1) return false;
     } else if (el.closest('[popover],[aria-modal="true"],[role="dialog"]')) return false;
+    // Reject editor clicks before scanning the document for a login form.
     const interactive = [
         'a','button','input','textarea','select','label','form','summary','details',
         'pre','code','table','figure','picture','video','audio','iframe','canvas','svg',
@@ -148,6 +150,10 @@ extension WebPane {
         '[role]:not([role="main"],[role="article"],[role="group"],[role="region"],[role="log"],[role="list"],[role="listitem"],[role="none"],[role="presentation"],[role="generic"])'
     ].join(',');
     if (el.closest(interactive)) return false;
+    // A dormant dialog elsewhere in the page must not disable the entire background.
+    for (const input of document.querySelectorAll('input[type="password"],input[type="email"],input[autocomplete="username"],input[autocomplete="one-time-code"]')) {
+        if (input.getClientRects().length && getComputedStyle(input).visibility === 'visible') return false;
+    }
     const style = getComputedStyle(el);
     if (!['default','auto'].includes(style.cursor) || style.resize !== 'none' ||
         style.backgroundImage.includes('url(')) return false;

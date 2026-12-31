@@ -51,7 +51,17 @@ final class Mandoo:NSObject,NSApplicationDelegate,NSWindowDelegate {
     let divider=PaintView(.separatorColor)
     let notice=textLabel("",11,.medium)
     let shortcut=textLabel("",11,.medium)
-    let strip=ComposeStrip()
+    let sharedEditor=ComposeStrip()
+    // A quick draft belongs to a single service and login profile. It never
+    // inherits recipients or undo history from the multi-service editor.
+    struct DraftKey:Hashable {
+        let service:Service
+        let profile:UUID
+    }
+    var quickEditors=[DraftKey:ComposeStrip]()
+    private(set) var quickEditor:ComposeStrip?
+    var strip:ComposeStrip {quickEditor ?? sharedEditor}
+    let quickButton=MandooButton("pencil",help:"현재 탭에 빠른 입력  ⌘L")
     let pin=MandooButton("pin.fill",help:"다른 창 위에 고정  ⌘⇧P")
     let compare=MandooButton("rectangle.split.3x1",help:"선택한 서비스 비교 또는 한 화면으로  ⌘⇧D")
     let newButton=MandooButton("square.and.pencil",help:"현재 서비스에서 새 채팅  ⌘N")
@@ -87,6 +97,7 @@ final class Mandoo:NSObject,NSApplicationDelegate,NSWindowDelegate {
     var hotKeyRetry:Timer?
     var pressure:DispatchSourceMemoryPressure?
     var idle:Timer?
+    var restoreEditorFocus=false
     var present=false
     var switching=false
     var reporting=false
@@ -190,7 +201,7 @@ final class Mandoo:NSObject,NSApplicationDelegate,NSWindowDelegate {
         if defaults.string(forKey:"registeredShortcut") != title {defaults.set(title,forKey:"registeredShortcut")}
         status?.button?.toolTip="Mandoo Chat   "+title+"   우클릭으로 메뉴 열기"
         shortcut.stringValue=title;shortcut.toolTip=title=="⌃⌥⌘Space" ? "창 표시 또는 숨기기":"기본 단축키 사용 중. 메뉴에서 다시 연결할 수 있습니다."
-        if ready {refresh()}
+
     }
     func setupWindow(){
         panel.title="Mandoo Chat";panel.titleVisibility = .hidden;panel.titlebarAppearsTransparent=true
@@ -226,10 +237,8 @@ final class Mandoo:NSObject,NSApplicationDelegate,NSWindowDelegate {
         toast.layer?.borderWidth=1;toast.layer?.borderColor=Theme.hairline.cgColor
         toastText.textColor = .labelColor;toastText.alignment = .center;toast.addSubview(toastText);root.addSubview(toast)
         strip.isHidden=true
-        strip.send.invoke={[weak self] in self?.dispatchQuestion(send:true)}
-        strip.review={[weak self] in self?.requestSend()}
-        strip.close.invoke={[weak self] in self?.toggleDraft()}
-        strip.apply.invoke={[weak self] in self?.distribute()}
+        connectEditor(sharedEditor)
+        quickButton.invoke={[weak self] in self?.toggleQuickEditor()}
         syncTabButtons()
         choose.invoke={[weak self] in self?.pickServices()}
         head.addSubview(choose)
@@ -246,7 +255,7 @@ final class Mandoo:NSObject,NSApplicationDelegate,NSWindowDelegate {
         dismiss.invoke={[weak self] in self?.hide()}
         draftButton.invoke={[weak self] in self?.toggleDraft()}
         for v in [pin,dismiss] {head.addSubview(v)}
-        for v in [notice,shortcut,draftButton,newButton,compare,shortcuts,more] as [NSView] {bottom.addSubview(v)}
+        for v in [notice,shortcut,draftButton,newButton,compare,quickButton,shortcuts,more] as [NSView] {bottom.addSubview(v)}
         shortcut.alignment = .right;shortcut.textColor = .secondaryLabelColor
         shortcut.font = .systemFont(ofSize:11,weight:.medium)
         notice.font = .systemFont(ofSize:11,weight:.medium)
@@ -307,10 +316,13 @@ final class Mandoo:NSObject,NSApplicationDelegate,NSWindowDelegate {
         draftButton.frame=NSRect(x:222,y:6,width:126,height:31)
         shortcuts.frame=NSRect(x:w-77,y:6,width:32,height:31)
         more.frame=NSRect(x:w-42,y:6,width:31,height:31)
-        shortcut.isHidden=w<558
+        quickButton.caption=w>=548 ? "빠른 입력":""
+        quickButton.keyHint=w>=548 ? "⌘L":""
+        quickButton.frame=NSRect(x:350,y:6,width:w>=548 ? 114:34,height:31)
+        shortcut.isHidden=w<660
         shortcut.frame=NSRect(x:w-185,y:12,width:98,height:17)
-        notice.isHidden=w<720
-        notice.frame=NSRect(x:358,y:12,width:max(0,w-550),height:17)
+        notice.isHidden=w<790
+        notice.frame=NSRect(x:474,y:12,width:max(0,w-670),height:17)
         let nTabs=CGFloat(enabled.count)
         let slot=labeledTabs ? floor(min(138,(w-181)/nTabs)) :
             floor(min(34,max(w/2-60,min(w-178,nTabs*30))/nTabs))
@@ -403,6 +415,7 @@ final class Mandoo:NSObject,NSApplicationDelegate,NSWindowDelegate {
             hiddenHistory.removeAll{$0.shown.contains(s)}
         }
         selected=newlyAdded ?? tabOrder.neighbor(for:selected,after:target.shown)
+        if quickEditor?.destination != selected {closeQuickEditor()}
         tabOrder=target
         syncTabButtons()
         layout=kind
@@ -454,6 +467,7 @@ final class Mandoo:NSObject,NSApplicationDelegate,NSWindowDelegate {
     }
     func applyProfile(_ mode:LoginMode){
         guard mode != profiles.mode, canSwitchProfile else{return}
+        closeQuickEditor()
         let previous=profiles.mode
         profiles.mode=mode
         if !testing {defaults.set(mode.rawValue,forKey:LoginMode.setting)}
@@ -504,9 +518,12 @@ final class Mandoo:NSObject,NSApplicationDelegate,NSWindowDelegate {
         compare.caption=layout == .single ? "나란히":"한 화면"
         compare.glyph=layout == .single ? "rectangle.split.2x1":"rectangle"
         compare.toolTip=layout == .single ? "선택한 서비스 나란히 보기  ⌘⇧D":"선택한 서비스만 보기  ⌘⇧D"
-        draftButton.isChosen = !strip.isHidden;draftButton.tone = Theme.accent
+        draftButton.isChosen = !sharedEditor.isHidden;draftButton.tone = Theme.accent
+        quickButton.isEnabled=selected.canDraft
+        quickButton.isChosen=quickEditor != nil;quickButton.tone=Theme.accent
+        quickButton.toolTip=selected.canDraft ? selected.name+" 빠른 입력  ⌘L":"직접 추가한 탭은 사이트에서 입력하세요"
         newButton.toolTip="\(selected.name) 새 채팅   ⌘N"
-        strip.setRecipients(list)
+        sharedEditor.setRecipients(list)
         updateNotice()
     }
     func updateNotice(){
@@ -518,7 +535,7 @@ final class Mandoo:NSObject,NSApplicationDelegate,NSWindowDelegate {
     }
     func flash(_ label:String){
         delay?.cancel();reporting=true
-        toastText.stringValue=label;toast.toolTip=label;toast.isHidden=false;arrange()
+        toastText.stringValue=label;toast.toolTip=label;toast.isHidden=false;positionActions()
         let block=DispatchWorkItem{[weak self] in self?.reporting=false;self?.toast.isHidden=true;self?.updateNotice()}
         delay=block;DispatchQueue.main.asyncAfter(deadline:.now()+4.5,execute:block)
     }
@@ -530,7 +547,13 @@ final class Mandoo:NSObject,NSApplicationDelegate,NSWindowDelegate {
             guard let hit=root.hitTest(e.locationInWindow), hit.isDescendant(of:webArea) else{return}
             for (s,p) in panes where p.superview != nil && p.bounds.contains(p.convert(e.locationInWindow,from:nil)) {
                 p.used=true
-                if selected != s {selected=s;refresh();saveChoice()}
+                if selected != s && !pendingDraft {
+                    let changed=quickEditor != nil
+                    closeQuickEditor()
+                    selected=s
+                    if changed {arrange()}
+                    refresh();saveChoice()
+                }
                 break
             }
         } else if e.type == .keyDown && !e.modifierFlags.contains(.command) {focused?.used=true}
@@ -539,14 +562,16 @@ final class Mandoo:NSObject,NSApplicationDelegate,NSWindowDelegate {
     func select(_ s:Service) {
         guard !isSheetOpen,!pendingDraft else{return}
         guard enabled.contains(s) else{return}
+        if selected != s {closeQuickEditor()}
         selected=s;saveChoice()
-        if !present {show()} else {render()}
+        if !present {show()} else if quickEditor != nil {panel.makeFirstResponder(strip.entry)} else {render()}
         if compact {panel.makeFirstResponder(strip.entry)}
     }
     func setLayout(_ type:Presentation){
         guard !isSheetOpen,!pendingDraft else{return}
         if type == .comparison && enabled.count==1 {pickServices();return}
         if compact{smallToggle()}
+        closeQuickEditor()
         saveFrame()
         layout=type;restoreFrame()
         strip.isHidden=true
@@ -558,9 +583,49 @@ final class Mandoo:NSObject,NSApplicationDelegate,NSWindowDelegate {
         if !testing{defaults.set(pinned,forKey:"pinned")}
         refresh();flash(pinned ? "다른 앱 위에 고정했습니다":"고정을 해제했습니다")
     }
+    private func connectEditor(_ editor:ComposeStrip){
+        editor.send.invoke={[weak self] in self?.dispatchQuestion(send:true)}
+        editor.review={[weak self] in self?.requestSend()}
+        editor.close.invoke={[weak self] in self?.dismissEditor()}
+        editor.apply.invoke={[weak self] in self?.distribute()}
+    }
+    private func closeQuickEditor(){
+        guard let editor=quickEditor else{return}
+        editor.isHidden=true
+        editor.removeFromSuperview()
+        quickEditor=nil
+    }
+    private func dismissEditor(){
+        guard !pendingDraft,!isSheetOpen else{return}
+        if quickEditor==nil {toggleDraft();return}
+        closeQuickEditor()
+        arrange();refresh();focusWeb()
+    }
+    func toggleQuickEditor(){
+        guard !pendingDraft,!isSheetOpen else{return}
+        if quickEditor != nil {dismissEditor();return}
+        guard selected.canDraft else {flash("이 탭은 웹사이트에서 직접 입력하세요");return}
+        if compact {smallToggle()}
+        let key=DraftKey(service:selected,profile:profiles.mode.owner(selected).storeID)
+        let editor:ComposeStrip
+        if let saved=quickEditors[key] {editor=saved}
+        else {
+            editor=ComposeStrip()
+            editor.configureDirect(selected)
+            connectEditor(editor)
+            quickEditors[key]=editor
+        }
+        sharedEditor.isHidden=true
+        quickEditor=editor
+        editor.isHidden=false
+        root.addSubview(editor,positioned:.below,relativeTo:bottom)
+        arrange();refresh()
+        panel.makeFirstResponder(editor.entry)
+    }
     @objc func toggleDraft(){
         guard !isSheetOpen,!pendingDraft else{return}
         if compact {smallToggle();return}
+        closeQuickEditor()
         if strip.isHidden && layout == .single && enabled.count>1 {setLayout(.comparison)}
         strip.isHidden.toggle()
         arrange();refresh()
@@ -570,6 +635,7 @@ final class Mandoo:NSObject,NSApplicationDelegate,NSWindowDelegate {
         toast.isHidden=true
         guard !isSheetOpen,!hasLogin,!pendingDraft else{return}
         if !compact {
+            closeQuickEditor()
             saveFrame();expandedFrame=panel.frame;compact=true;strip.isHidden=false
             var f=panel.frame;f.origin.y=f.maxY-quickHeight;f.size.height=quickHeight
             render(focus:false);fit(f,on:safeArea)
@@ -595,13 +661,14 @@ final class Mandoo:NSObject,NSApplicationDelegate,NSWindowDelegate {
             panel.orderFrontRegardless()
         }
         if let popup=list.compactMap({panes[$0]?.authPanel}).first {popup.makeKeyAndOrderFront(nil)}
-        else if compact {panel.makeFirstResponder(strip.entry)}
+        else if compact || quickEditor != nil || (restoreEditorFocus && !strip.isHidden) {panel.makeFirstResponder(strip.entry)}
         else {focusWeb()}
         checkEdgePointer()
     }
     @objc func hide(){
         guard !isSheetOpen else{return}
         saveFrame()
+        restoreEditorFocus = !strip.isHidden && panel.firstResponder===strip.entry
         showNumbers(false);grip.hint=""
         showActions(false)
         if picker.isShown {picker.performClose(nil)}
@@ -661,16 +728,32 @@ final class Mandoo:NSObject,NSApplicationDelegate,NSWindowDelegate {
         if compact{smallToggle()}
         let targets=strip.targets.filter{list.contains($0) && (send ? $0.canSend : $0.canDraft)}
         guard !targets.isEmpty else{flash("대상을 선택하세요");return}
+        guard strip.destination == nil || (strip.destination==selected && targets==[selected]) else{return}
+        let sentGeneration=strip.entry.generation
+        let sendingStrip=strip
         pendingDraft=true;strip.busy=true
+        if send && panel.firstResponder===strip.entry {
+            // Replacing this selection starts a new draft even before the sites finish.
+            strip.entry.selectAll(nil)
+        }
         let op=UUID();operation=op
-        for t in strip.toggles {t.result=nil}
+        strip.resetResults()
         var results:[Service:String]=[:]
         let captions=["filled":"초안 입력","clicked":"전송 버튼 클릭","draft":"기존 초안 유지","busy":"로그인 또는 응답 대기","missing":"입력창 확인","unsupported":"화면 확인","blocked":"모드 또는 첨부 확인","review":"직접 검토","manual":"수동 전송","unknown":"결과 확인 필요"]
         let finish:()->Void={ [weak self] in
             guard let self,self.operation==op,self.pendingDraft else{return}
             self.deadline?.cancel(); self.deadline=nil
-            self.pendingDraft=false;self.strip.busy=false
+            self.pendingDraft=false;sendingStrip.busy=false
             let success=targets.filter{ results[$0] == (send ? "clicked":"filled") }
+            let label=send ? "전송 요청":"초안 입력"
+            let doneCount="\(label) \(success.count)/\(targets.count)"
+            guard self.strip === sendingStrip, sendingStrip.entry.generation == sentGeneration,
+                  !sendingStrip.entry.hasMarkedText(), sendingStrip.entry.string == text else {
+                let failed=targets.filter{!success.contains($0)}.map{$0.shortName}
+                let note=failed.isEmpty ? "" : "   "+failed.joined(separator:", ")+" 확인 필요"
+                self.flash("이전 질문 "+doneCount+note)
+                return
+            }
             let summary=targets.map{$0.name+" "+(captions[results[$0] ?? "unknown"] ?? "입력 확인")}.joined(separator:", ")
             for s in targets {
                 guard let button=self.strip.toggles.first(where:{$0.provider==s}) else{continue}
@@ -678,16 +761,13 @@ final class Mandoo:NSObject,NSApplicationDelegate,NSWindowDelegate {
                 button.toolTip=s.name+"  "+(captions[results[s] ?? "unknown"] ?? "확인 필요")
             }
             self.strip.detail.toolTip=summary
-            let label=send ? "전송 요청":"초안 입력"
-            let doneCount="\(label) \(success.count)/\(targets.count)"
             self.strip.detail.stringValue=doneCount
-            if success.count==targets.count && self.strip.entry.string==text {
+            if success.count==targets.count {
                 self.strip.entry.string="";self.strip.entry.undoManager?.removeAllActions()
                 self.strip.entry.needsDisplay=true
-                if self.present && !self.strip.isHidden {self.panel.makeFirstResponder(self.strip.entry)}
             } else {
                 // Do not repeat any click already attempted or whose result is unknown.
-                if send {
+                if send && sendingStrip.destination==nil {
                     self.strip.selection=Set(targets.filter{["busy","draft","missing","blocked","unsupported"].contains(results[$0] ?? "")})
                     self.strip.updateTargets()
                 }
@@ -695,7 +775,6 @@ final class Mandoo:NSObject,NSApplicationDelegate,NSWindowDelegate {
                 let summaryReason=failed.count==1 ? (captions[results[failed[0]] ?? "unknown"] ?? "확인 필요") : "확인 필요"
                 self.strip.detail.stringValue=doneCount+"   "+failed.map{$0.shortName}.joined(separator:", ")+" "+summaryReason
                 self.strip.detail.toolTip=summary
-                if self.present && !self.strip.isHidden {self.panel.makeFirstResponder(self.strip.entry)}
             }
         }
         let work=DispatchWorkItem(block:finish)
@@ -732,7 +811,7 @@ final class Mandoo:NSObject,NSApplicationDelegate,NSWindowDelegate {
     enum Action:Int {
         case show,create,compare,solo,choose,compose,pin,collapse
         case reload,back,forward,zoomIn,zoomOut,zoomDefault,power,release,reset,reconnect,quit
-        case first,second,third,fourth,fifth,sixth,seventh,eighth,ninth,help,unhide,labels,headerOpacity,barPin,backgroundDrag
+        case first,second,third,fourth,fifth,sixth,seventh,eighth,ninth,help,unhide,labels,headerOpacity,barPin,backgroundDrag,quickInput
     }
     @objc func runItem(_ sender:NSMenuItem){
         guard let act=Action(rawValue:sender.tag) else{return}
@@ -760,6 +839,7 @@ final class Mandoo:NSObject,NSApplicationDelegate,NSWindowDelegate {
         case .solo:setLayout(.single)
         case .choose:pickServices()
         case .compose:toggleDraft()
+        case .quickInput:toggleQuickEditor()
         case .collapse:smallToggle()
         case .pin:togglePin()
         case .reload:focused?.reload()
@@ -783,22 +863,21 @@ final class Mandoo:NSObject,NSApplicationDelegate,NSWindowDelegate {
         case .quit:NSApp.terminate(nil)
         }
     }
+    private static let physical:[UInt16:String]=[1:"s",2:"d",12:"q",13:"w",14:"e",15:"r",17:"t",37:"l",31:"o",35:"p",45:"n",46:"m"]
+    private static let command:[String:Action]=["1":.first,"2":.second,"3":.third,"4":.fourth,"5":.fifth,"6":.sixth,"7":.seventh,"8":.eighth,"9":.ninth,"l":.quickInput,"/":.help,"n":.create,"w":.show,"r":.reload,"q":.quit,"[":.back,"]":.forward,"=":.zoomIn,"-":.zoomOut,"0":.zoomDefault]
+    private static let shifted:[String:Action]=["t":.unhide,"s":.choose,"p":.pin,"e":.compose,"m":.collapse,"+":.zoomIn]
     func route(_ e:NSEvent)->Bool{
-        guard !isSheetOpen else{return false}
         let flags=e.modifierFlags.intersection([.command,.shift,.option,.control])
-        let literal=e.charactersIgnoringModifiers?.lowercased() ?? ""
-        // Korean IMEs can return Hangul jamo with Cmd held. Respect Latin layouts otherwise.
-        let physical:[UInt16:String]=[1:"s",2:"d",12:"q",13:"w",14:"e",15:"r",17:"t",31:"o",35:"p",45:"n",46:"m"]
-        let key=literal.unicodeScalars.contains(where:{$0.value>127}) ? physical[e.keyCode] ?? literal : literal
-        let command:[String:Action]=["1":.first,"2":.second,"3":.third,"4":.fourth,"5":.fifth,"6":.sixth,"7":.seventh,"8":.eighth,"9":.ninth,"/":.help,"n":.create,"w":.show,"r":.reload,"q":.quit,"[":.back,"]":.forward,"=":.zoomIn,"-":.zoomOut,"0":.zoomDefault]
-        let shifted:[String:Action]=["t":.unhide,"s":.choose,"p":.pin,"e":.compose,"m":.collapse,"+":.zoomIn]
-        if flags == [.command,.shift],key=="d" {if !e.isARepeat {switchView()};return true}
-        if flags.isEmpty && e.keyCode==53 && !strip.isHidden && panel.firstResponder===strip.entry && !strip.entry.hasMarkedText(){toggleDraft();return true}
+        // Plain letters and composition events require no shortcut lookup.
+        guard e.keyCode==53 || flags.contains(.command) || flags.contains(.control) ||
+              (flags == .option && !strip.isHidden) else{return false}
+        guard !isSheetOpen else{return false}
+        if flags.isEmpty && e.keyCode==53 && !strip.isHidden && panel.firstResponder===strip.entry && !strip.entry.hasMarkedText(){dismissEditor();return true}
         if (flags == .command || flags == [.command,.shift]), [36,76].contains(e.keyCode),
            !strip.isHidden,panel.firstResponder===strip.entry,!strip.entry.hasMarkedText(){
             return strip.entry.handle(e)
         }
-        if flags == .option && !strip.isHidden && panel.firstResponder===strip.entry && !strip.entry.hasMarkedText(),
+        if flags == .option && quickEditor==nil && !strip.isHidden && panel.firstResponder===strip.entry && !strip.entry.hasMarkedText(),
            let index=[18,19,20,21,23,22,26,28,25].firstIndex(of:Int(e.keyCode)),list.indices.contains(index) {
             if !e.isARepeat {strip.toggle(list[index])}
             return true
@@ -813,7 +892,12 @@ final class Mandoo:NSObject,NSApplicationDelegate,NSWindowDelegate {
         if flags == [.control] && e.keyCode==48 {
             select(enabled[((enabled.firstIndex(of:selected) ?? 0)+1)%enabled.count]);return true
         }
-        if let act=(flags == .command ? command[key] : flags == [.command,.shift] ? shifted[key] : nil) {
+        guard flags == .command || flags == [.command,.shift] else{return false}
+        let literal=e.charactersIgnoringModifiers?.lowercased() ?? ""
+        // On a Korean keyboard the physical shortcut key may arrive as a Hangul jamo.
+        let key=literal.unicodeScalars.contains(where:{$0.value>127}) ? Self.physical[e.keyCode] ?? literal : literal
+        if flags == [.command,.shift],key=="d" {if !e.isARepeat {switchView()};return true}
+        if let act=(flags == .command ? Self.command[key] : Self.shifted[key]) {
             if !e.isARepeat {perform(act)}
             return true
         }
@@ -858,7 +942,8 @@ final class Mandoo:NSObject,NSApplicationDelegate,NSWindowDelegate {
         add(m,"선택한 서비스 나란히 보기",.compare,"d",shift:true,checked:layout == .comparison)
         add(m,"한 서비스만 보기",.solo,checked:layout == .single)
         add(m,compact ? "대화 펼치기":"빠른 초안으로 접기",.collapse,"m",shift:true)
-        add(m,"공통 질문 편집기",.compose,"e",shift:true,checked:!strip.isHidden)
+        if selected.canDraft {add(m,selected.name+" 빠른 입력",.quickInput,"l",checked:quickEditor != nil)}
+        add(m,"공통 질문 편집기",.compose,"e",shift:true,checked:!sharedEditor.isHidden)
         add(m,"다른 창 위에 고정",.pin,"p",shift:true,checked:pinned)
         m.addItem(.separator())
         add(m,"이전 페이지",.back,"[");add(m,"다음 페이지",.forward,"]");add(m,"새로고침",.reload,"r")

@@ -3,9 +3,9 @@
   'use strict';
   if (self !== top || location.origin !== 'https://chatgpt.com') return;
   const tell = key => window.webkit.messageHandlers.mandooMode.postMessage(key);
-  const visible = e => !!e && e.getClientRects().length && !e.closest('[hidden],[aria-hidden=true],[inert]') &&
-    getComputedStyle(e).visibility === 'visible' &&
-    (!e.checkVisibility || e.checkVisibility({checkOpacity:true, checkVisibilityCSS:true}));
+  const visible = e => !!e && !e.closest('[hidden],[aria-hidden=true],[inert]') &&
+    (e.checkVisibility ? e.checkVisibility({checkOpacity:true, checkVisibilityCSS:true}) :
+      e.getClientRects().length > 0 && getComputedStyle(e).visibility === 'visible');
   const label = e => (e.getAttribute('aria-label') || e.textContent || '').trim().toLowerCase();
   const work = /^(work|codex|업무|작업|워크|코덱스)(?:$|\s|[(:])/i;
   const chat = /^(chat|채팅|챗|대화|일반 채팅|채팅 모드|chat mode)$/i;
@@ -14,13 +14,24 @@
   const selected=e=>['aria-pressed','aria-selected','aria-checked'].some(key=>e.getAttribute(key)==='true') ||
                      ['active','checked'].includes(e.dataset.state);
   const seen=new WeakSet();
-  let last,scheduled=false;
+  const picker = '[role=group][aria-label],[role=tablist],[data-testid=mode-switcher]';
+  const choice = 'button,[role=tab],[role=radio]';
+  const outside = 'aside,nav,article,[data-message-author-role]';
+  let last;
   function pair() {
-    for(const g of document.querySelectorAll('[role=group][aria-label],[role=tablist],[data-testid=mode-switcher]')) {
-      if(!visible(g) || g.closest('aside,nav,article,[data-message-author-role]'))continue;
-      const group=[...g.querySelectorAll('button,[role=tab],[role=radio]')].filter(visible);
-      const c=group.find(e=>chat.test(label(e))),w=group.find(e=>work.test(label(e)));
-      if (c && w) return {c,w};
+    for(const g of document.querySelectorAll(picker)) {
+      if(g.closest(outside)) continue;
+      const group = g.querySelectorAll(choice);
+      let c,w;
+      for (const button of group) {
+        const text = label(button);
+        if (!c && chat.test(text) && visible(button)) c=button;
+        if (!w && work.test(text) && visible(button)) w=button;
+        if (c && w) {
+          if (visible(g)) return {c,w};
+          break;
+        }
+      }
     }
   }
   // The thread finder attribute also appears on ordinary Chat forms. An
@@ -33,14 +44,14 @@
     '[data-composer-mode="work" i]', '[data-composer-mode="codex" i]'
   ].join(',');
   const chatEditor = 'form[data-chatgpt-composer]:not([data-chatgpt-composer=false]),#prompt-textarea,#mobile-composer-prompt,[data-mobile-composer-prompt]';
+  const guest = 'form[data-logged-out]:not([data-logged-out=false])';
   const restrictedEditor = target => {
     if (target.closest(restricted)) return true;
     const form = target.form instanceof HTMLFormElement ? target.form : target.closest('form');
     if (!form) return false;
     if (form.closest(restricted)) return true;
     // The send button can be a sibling of the editor within the same form.
-    return [...form.querySelectorAll(restricted)].some(e => visible(e) &&
-        !e.closest('aside,nav,article,[data-message-author-role]'));
+    return [...form.querySelectorAll(restricted)].some(e => !e.closest(outside) && visible(e));
   };
   function mode(auto, target = null) {
     if (denyURL(new URL(location.href))) return 'blocked';
@@ -49,32 +60,38 @@
     if (group && selected(group.w)) {
       if (auto && location.pathname==='/' && !seen.has(group.c) && !group.c.disabled) {
         seen.add(group.c);
-        setTimeout(()=>{ if (group.c.isConnected && selected(group.w) && location.pathname==='/') {group.c.click(); change();} },0);
+        setTimeout(()=>{
+          if (group.c.isConnected && group.w.isConnected && selected(group.w) &&
+              location.pathname==='/' && !denyURL(new URL(location.href)) && visible(group.c) && visible(group.w)) {
+            group.c.click();
+            if (timer === undefined) timer=setTimeout(change,0);
+          }
+        },0);
       }
       return 'blocked';
     }
     // Direct input belongs to one editor. Shared actions require the entire
     // page to be unambiguous, even when a secondary task panel is open.
-    if (target) {
-      if (restrictedEditor(target)) return 'blocked';
-    } else if ([...document.querySelectorAll(restricted)].some(visible)) {
+    // A direct event only needs the gate for its own form, not the page's UI label.
+    if (target) return restrictedEditor(target) ? 'blocked' : 'allowed';
+    if ([...document.querySelectorAll(restricted)].some(visible)) {
       // A mixed page may still accept manual input. Keep shared sends blocked.
       if (auto && [...document.querySelectorAll(chatEditor)].some(e=>visible(e) && !restrictedEditor(e))) return 'neutral';
       return 'blocked';
     }
     if (group && selected(group.c)) return 'chat';
-    if ([...document.querySelectorAll('form[data-logged-out]:not([data-logged-out=false])')].some(visible)) return 'guest';
+    if ([...document.querySelectorAll(guest)].some(visible)) return 'guest';
     if ([...document.querySelectorAll(chatEditor)].some(visible)) return 'standard';
     return 'neutral';
   }
+  let timer;
   function change() {
-    scheduled=false;
-
+    timer=undefined;
     const now=mode(true);
     if(now!==last) { last=now; tell(now); }
   }
   function refresh() {
-    if (!scheduled && !document.hidden) {scheduled=true; queueMicrotask(change);}
+    if (timer === undefined && !document.hidden) timer=setTimeout(change,40);
   }
   function check(event) {
     const target=event.target;
@@ -88,9 +105,13 @@
       if(button.tagName==='A' && button.href) {
         try {const dest=new URL(button.href, location.href);deny=dest.origin===location.origin && denyURL(dest);}catch{}
       }
-      const group=pair();
-      if (button===group?.c) return;
-      deny=deny || button===group?.w || /^(switch to work|open in codex|work로 전환|codex로 전환|코덱스로 전환)$/i.test(label(button));
+      const text=label(button);
+      if (button.closest(picker) && (chat.test(text) || work.test(text))) {
+        const group=pair();
+        if (button===group?.c) return;
+        deny=deny || button===group?.w;
+      }
+      deny=deny || /^(switch to work|open in codex|work로 전환|codex로 전환|코덱스로 전환)$/i.test(text);
     }
     if (!deny && (event.type==='submit' || event.type==='keydown' ||
         button?.matches('[type=submit],[data-testid=send-button],#composer-submit-button'))) {
@@ -101,16 +122,65 @@
     if(deny){event.preventDefault();event.stopImmediatePropagation();tell('denied');refresh();}
   }
   for(const e of ['click','keydown','submit'])window.addEventListener(e,check,true);
-  // Avoid a polling loop or a full DOM scan for every streamed token.
-  let timer;
-  new MutationObserver(records=>{
-    if(document.hidden || timer)return;
-    if (records.every(x=>x.type==='childList' && x.target.closest?.('article,[data-message-author-role]'))) return;
-    timer=setTimeout(()=>{timer=null;refresh();},180);
-  }).observe(document,{subtree:true,childList:true,attributes:true,attributeFilter:['aria-pressed','aria-selected','aria-checked','data-chatgpt-composer','data-mode','data-composer-mode','data-work-composer','data-codex-composer','aria-hidden','hidden']});
-  for(const e of ['visibilitychange','pageshow','popstate','DOMContentLoaded'])window.addEventListener(e,refresh,true);
+  // Observe only structural changes. Never measure layout or inspect edited text here.
+  const ignore = 'article,[data-message-author-role],[data-message-id],[data-turn],[role=log],textarea,[contenteditable=true],[contenteditable=plaintext-only],.ProseMirror';
+  const markers = [chatEditor,restricted,guest].join(',');
+  const eitherMode = button => {
+    const text = label(button);
+    return chat.test(text) || work.test(text);
+  };
+  function hasModeChoice(el) {
+    if (el.matches(choice) && eitherMode(el)) return true;
+    return el.childElementCount > 0 && Array.prototype.some.call(el.querySelectorAll(choice),eitherMode);
+  }
+  function containsMarker(el) {
+    if (el.matches(markers)) return true;
+    if (!el.childElementCount || el.matches(ignore)) return false;
+    if (el.querySelector(markers)) return true;
+    if (el.matches(picker) && hasModeChoice(el)) return true;
+    return Array.prototype.some.call(el.querySelectorAll(picker),hasModeChoice);
+  }
+  function relevant(record) {
+    const el = record.target;
+    if (record.type === 'attributes') {
+      // A mode flag can be on the editor itself, including when the flag is removed.
+      if (el.parentElement?.closest(ignore)) return false;
+      switch (record.attributeName) {
+        case 'aria-pressed': case 'aria-selected': case 'aria-checked': case 'data-state':
+          return el.matches(choice) && !!el.closest(picker) && eitherMode(el);
+        case 'aria-hidden': case 'inert': case 'hidden':
+          return containsMarker(el) || (el.matches(choice) && !!el.closest(picker) && eitherMode(el));
+        case 'data-mode': case 'data-logged-out':
+          return el.tagName === 'FORM';
+        default:
+          return true;
+      }
+    }
+    if (el.closest?.(ignore)) return false;
+    const inPicker = el.closest?.(picker) && !el.closest(outside);
+    if (inPicker && el.matches(choice) && eitherMode(el)) return true;
+    for (const nodes of [record.addedNodes, record.removedNodes]) {
+      for (const node of nodes) {
+        if (node.nodeType === Node.ELEMENT_NODE &&
+            (containsMarker(node) || (inPicker && hasModeChoice(node)))) return true;
+      }
+    }
+    return false;
+  }
+  function start() {
+    new MutationObserver(records=>{
+      if (timer === undefined && !document.hidden && records.some(relevant)) refresh();
+    }).observe(document,{subtree:true,childList:true,attributes:true,attributeFilter:[
+      'aria-pressed','aria-selected','aria-checked','data-state','data-chatgpt-composer',
+      'data-mode','data-composer-mode','data-work-composer','data-codex-composer',
+      'data-mobile-composer-prompt','data-logged-out','aria-hidden','hidden','inert'
+    ]});
+    change();
+  }
+  document.addEventListener('visibilitychange',refresh);
+  window.addEventListener('pageshow',e=>{if(e.persisted)refresh()});
+  window.addEventListener('popstate',refresh);
   window.mandooModeCheck=()=>mode(false);
-  document.addEventListener('DOMContentLoaded',change,{once:true});
-  window.addEventListener('load',change,{once:true});
-  refresh();
+  if (document.readyState==='loading') document.addEventListener('DOMContentLoaded',start,{once:true});
+  else start();
 })();

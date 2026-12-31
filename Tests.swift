@@ -75,6 +75,11 @@ import Darwin
             let y=app.divider.frame.midY
             verifySeam(title,at:stride(from:CGFloat(8),to:app.root.bounds.width-8,by:CGFloat(11)).map{NSPoint(x:$0,y:y)})
         }
+        if CommandLine.arguments.contains("--typing-only") {
+            await typingChecks(app,check)
+            print("Checks:",count,"failures:",failures)
+            fflush(stdout);exit(failures==0 ? 0:1)
+        }
         if CommandLine.arguments.contains("--mode-only") {
             await runChatModeChecks(app,check:check)
             print("Chat mode checks",count,"failures",failures)
@@ -86,6 +91,11 @@ import Darwin
             snapshot("seam")
             fflush(stdout)
             exit(0)
+        }
+        if CommandLine.arguments.contains("--input-only") {
+            await runSendChecks(app,check:check)
+            print("Checks:",count,"failures:",failures)
+            fflush(stdout);exit(failures==0 ? 0:1)
         }
         let canClaim=app.hotKey.connect()
         print("macOS shortcut",app.hotKey.shortcutLabel,app.hotKey.lastStatus)
@@ -394,21 +404,21 @@ import Darwin
         @MainActor func event(_ type:NSEvent.EventType,_ y:CGFloat)->NSEvent {
             NSEvent.mouseEvent(with:type,location:NSPoint(x:46,y:y),modifierFlags:[],timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:app.panel.windowNumber,context:nil,eventNumber:2,clickCount:1,pressure:1)!
         }
-        app.panel.sendEvent(event(.mouseMoved,15))
+        app.panel.sendTestMotion(event(.mouseMoved,15))
         check(app.bottom.isHidden && originalArea.minY==0,"toolbar hidden until edge")
-        app.panel.sendEvent(event(.mouseMoved,6))
+        app.panel.sendTestMotion(event(.mouseMoved,6))
         check(!app.bottom.isHidden && app.webArea.frame==originalArea && app.bottom.frame.minY==0,"toolbar edge overlay without layout shift")
         app.flash("검사")
         app.track(event(.leftMouseDown,20))
         check(app.selected == .grok && app.root.hitTest(NSPoint(x:46,y:20))===app.newButton && !app.toast.frame.intersects(app.bottom.frame),"toolbar click cannot switch underlying pane")
         app.track(event(.leftMouseDown,120))
         check(app.selected == .chatGPT,"toolbar regular click still selects pane")
-        app.panel.sendEvent(event(.mouseMoved,90))
-        app.panel.sendEvent(event(.mouseMoved,32))
+        app.panel.sendTestMotion(event(.mouseMoved,90))
+        app.panel.sendTestMotion(event(.mouseMoved,32))
         await wait(270)
         check(app.barShown,"toolbar re-entry cancels dismissal")
         app.toggleDraft()
-        app.panel.sendEvent(event(.mouseMoved,66))
+        app.panel.sendTestMotion(event(.mouseMoved,66))
         await wait(270)
         check(app.barShown && !app.strip.frame.intersects(app.bottom.frame),"toolbar holds while aiming at editor controls")
         app.toggleDraft()
@@ -717,6 +727,92 @@ import Darwin
     check(!app.pendingDraft && editor.string.isEmpty && !app.strip.isHidden,"ready for next shared question")
     editor.string=""
     app.toggleDraft()
+    // Keep the native entry live while a previous question is being handed off.
+    // Use the same protected pages and check only the intended service sees it.
+    let first="단독 입력 시험"
+    let followup="다음 질문을 작성 중입니다"
+    app.configure(Service.allCases,.single)
+    app.select(.chatGPT)
+    let normalFrame=app.panel.frame
+    app.sharedEditor.entry.string="공통 초안"
+    let singleKey=NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:.command,
+        timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:app.panel.windowNumber,context:nil,
+        characters:"ㅣ",charactersIgnoringModifiers:"ㅣ",isARepeat:false,keyCode:37)!
+    check(app.route(singleKey) && app.quickEditor != nil && app.strip.targets == [.chatGPT] && app.layout == .single,"native Cmd L selects only current service")
+    let single=app.strip
+    check(app.panel.frame==normalFrame && single.entry.string.isEmpty && single.entry.undoManager !== app.sharedEditor.entry.undoManager,"native editor uses separate draft and undo history")
+    single.entry.string=first
+    let generation=single.entry.generation
+    app.hide();app.show()
+    check(app.panel.firstResponder===single.entry && single.entry.string==first,"native focus and draft survive hide and show")
+    app.select(.grok)
+    app.toggleQuickEditor()
+    check(app.strip !== single && app.strip.targets == [.grok] && app.strip.entry.string.isEmpty,"native separate Grok draft")
+    app.strip.entry.string=followup
+    app.select(.chatGPT);app.toggleQuickEditor()
+    check(app.strip===single && single.entry.string==first && app.sharedEditor.entry.string=="공통 초안","native switch restores only matching draft")
+    single.selectAllTargets()
+    single.toggle(.grok)
+    single.toggle(.chatGPT)
+    check(single.targets == [.chatGPT],"native single recipient cannot expand")
+    app.fit(NSRect(x:100,y:100,width:480,height:676),on:app.safeArea)
+    app.toast.isHidden=true
+    app.showActions(true)
+    app.root.layoutSubtreeIfNeeded()
+    check(app.quickButton.frame.minX>app.draftButton.frame.maxX && app.quickButton.frame.maxX<app.shortcuts.frame.minX,"native toolbar fits compact width")
+    if let folder=ProcessInfo.processInfo.environment["MANDOO_TEST_IMAGES"] {
+        let v=app.root
+        if let image=v.bitmapImageRepForCachingDisplay(in:v.bounds){
+            v.cacheDisplay(in:v.bounds,to:image)
+            try? image.representation(using:.png,properties:[:])?.write(to:URL(fileURLWithPath:folder).appendingPathComponent("native.png"))
+        }
+    }
+    app.showActions(false)
+    for s in [Service.chatGPT,.grok] {
+        guard await read(s,"(()=>{clearDraft();window.clicks=0;window.submits=0;return true})()")=="true" else {check(false,"native offline fixture");return}
+    }
+    // WebKit reports visibility transitions asynchronously after detach/attach.
+    // Wait for the destination to settle, exactly as after typing a real question.
+    _=await read(.chatGPT,"(()=>{window.lastVisibility=performance.now();document.addEventListener('visibilitychange',()=>window.lastVisibility=performance.now());return true})()")
+    let stableEnd=Date().addingTimeInterval(3)
+    while Date()<stableEnd {
+        if await read(.chatGPT,"!document.hidden && performance.now()-lastVisibility>400")=="true" {break}
+        await pause()
+    }
+    single.entry.keyDown(with:key())
+    check(app.pendingDraft && single.entry.isEditable && !single.send.isEnabled && !single.apply.isEnabled,"native user can type while sending")
+    single.entry.insertText(followup,replacementRange:NSRange(location:0,length:single.entry.string.utf16.count))
+    check(single.entry.generation>generation,"native tracks real text changes")
+    single.entry.keyDown(with:key())
+    let end=Date().addingTimeInterval(6)
+    while app.pendingDraft && Date()<end {await pause()}
+    let firstSent=await read(.chatGPT,"valueOfDraft()")
+    let firstCount=await read(.chatGPT,"window.clicks")
+    let secondCount=await read(.grok,"window.clicks")
+    check(!app.pendingDraft && firstSent==first && firstCount=="1" && secondCount=="0","native exactly one handoff, no cross-tab send")
+    check(single.entry.string==followup && single.send.isEnabled,"native completion preserves new draft")
+    let before=single.entry.generation
+    single.entry.string="수정"
+    single.entry.string=followup
+    check(single.entry.generation>before,"native same-text rewrite detected")
+    // Navigation/visibility changes during delivery must not result in a click or retry.
+    guard await read(.chatGPT,"(()=>{clearDraft();window.clicks=0;editor.addEventListener('input',()=>setTimeout(()=>window.dispatchEvent(new Event('visibilitychange')),5),{once:true});return true})()")=="true"
+        else {check(false,"native interruption fixture");return}
+    single.entry.keyDown(with:key())
+    let cancelEnd=Date().addingTimeInterval(4)
+    while app.pendingDraft && Date()<cancelEnd {await pause()}
+    let clicksAfterCancel=await read(.chatGPT,"window.clicks")
+    check(!app.pendingDraft && single.entry.string==followup && clicksAfterCancel=="0","native visibility change protects draft without a duplicate send")
+    single.entry.string=""
+    app.toggleQuickEditor()
+    app.sharedEditor.entry.string=""
+    app.select(.grok);app.toggleQuickEditor()
+    app.strip.entry.string=""
+    app.toggleQuickEditor()
+    app.select(.codex);app.toggleQuickEditor()
+    check(!app.strip.send.isEnabled && app.strip.apply.isEnabled && app.strip.targets == [.codex],"native draft-only site stays manual")
+    app.toggleQuickEditor()
+    app.select(.chatGPT)
 }
 
 @MainActor func testTabFlow(_ app:Mandoo, _ check:@escaping(Bool,String)->Void) async {

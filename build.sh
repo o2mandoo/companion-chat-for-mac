@@ -8,7 +8,7 @@ flags=(-swift-version 5 -target arm64-apple-macosx14.0 -module-cache-path "$cach
 name="Mandoo Chat"
 if [[ "${2:-}" == "--check" ]]; then
   name=MandooChecks
-  flags+=(-D CHECK Tests.swift)
+  flags+=(-D CHECK Tests.swift TypingChecks.swift)
 else
   flags+=(-O -whole-module-optimization)
 fi
